@@ -670,6 +670,15 @@ pub struct AddressListRecord {
     pub address: String,
     pub disabled: bool,
     pub comment: String,
+    #[serde(default)]
+    pub created_at: u32,
+}
+
+fn current_epoch_secs_u32() -> u32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs().min(u32::MAX as u64) as u32)
+        .unwrap_or(0)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3969,6 +3978,7 @@ impl SystemBackend for MockBackend {
             address,
             disabled: false,
             comment,
+            created_at: current_epoch_secs_u32(),
         });
         Ok(id)
     }
@@ -4775,6 +4785,13 @@ impl SystemBackend for MockBackend {
             rule.params.remove("place-before");
         }
         self.address_lists = snapshot.address_lists;
+        // Backfill pre-created_at configs so WinBox can still show a timestamp.
+        let now = current_epoch_secs_u32();
+        for entry in &mut self.address_lists {
+            if entry.created_at == 0 {
+                entry.created_at = now;
+            }
+        }
         self.pools = snapshot.pools;
         self.dhcp_clients = snapshot.dhcp_clients;
         self.dhcp_servers = snapshot.dhcp_servers;
@@ -5104,5 +5121,26 @@ mod tests {
         assert_eq!(backend.list_arp().len(), 1);
         assert_eq!(backend.list_vrfs().len(), 1);
         assert_eq!(backend.list_interface_list_members().len(), 1);
+    }
+
+    #[test]
+    fn address_list_creation_time_is_stored_backfilled_and_deserialized() {
+        let mut backend = MockBackend::new();
+        backend
+            .add_address_list("Test".into(), "192.0.2.1".into(), String::new())
+            .unwrap();
+        let entries = backend.list_address_lists();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].created_at > 0);
+
+        let mut json = serde_json::to_value(&entries[0]).unwrap();
+        json.as_object_mut().unwrap().remove("created_at");
+        let parsed: AddressListRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(parsed.created_at, 0);
+
+        let mut snap = backend.snapshot();
+        snap.address_lists[0].created_at = 0;
+        backend.restore(snap).unwrap();
+        assert!(backend.list_address_lists()[0].created_at > 0);
     }
 }
