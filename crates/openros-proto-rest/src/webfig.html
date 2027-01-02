@@ -765,25 +765,28 @@ const VIEWS = {
       { id:'profiles', label:'Server Profiles', endpoint:'/rest/generic/ip/hotspot/profile', cols:[
         {k:'name',l:'Name'},{k:'hotspot-address',l:'Hotspot Address'},{k:'dns-name',l:'DNS Name'},{k:'html-directory',l:'HTML Dir'},{k:'login-by',l:'Login By'},{k:'use-radius',l:'Use RADIUS'}
       ], fields:[
-        {k:'name',l:'Name',req:true,def:'hsprof1'},{k:'hotspot-address',l:'Hotspot Address',placeholder:'10.5.50.1'},{k:'dns-name',l:'DNS Name',placeholder:'hotspot.openros.local'},{k:'html-directory',l:'HTML Directory',def:'hotspot'},{k:'login-by',l:'Login By',def:'cookie,http-chap,http-pap'},{k:'http-cookie-lifetime',l:'Cookie Lifetime',def:'3d'},{k:'use-radius',l:'Use RADIUS (User Manager)',type:'select',opts:['no','yes']},{k:'comment',l:'Comment'}
+        {k:'name',l:'Name',req:true,def:'hsprof1'},{k:'hotspot-address',l:'Hotspot Address',placeholder:'10.5.50.1'},{k:'dns-name',l:'DNS Name',placeholder:'hotspot.openros.local'},{k:'html-directory',l:'HTML Directory',def:'hotspot'},{k:'login-by',l:'Login By (cookie,http-chap,http-pap,mac-cookie,mac)',def:'cookie,http-chap,http-pap'},{k:'http-cookie-lifetime',l:'Cookie Lifetime',def:'3d'},{k:'use-radius',l:'Use RADIUS (User Manager)',type:'select',opts:['no','yes']},{k:'comment',l:'Comment'}
       ]},
       { id:'users', label:'Users', endpoint:'/rest/generic/ip/hotspot/user', cols:[
         {k:'name',l:'Name'},{k:'server',l:'Server'},{k:'profile',l:'Profile'},{k:'address',l:'Address'},{k:'mac-address',l:'MAC Address'},{k:'limit-uptime',l:'Limit Uptime'},{k:'disabled',l:'Disabled'},{k:'comment',l:'Comment'}
       ], fields:[
-        {k:'name',l:'Name',req:true},{k:'password',l:'Password'},{k:'server',l:'Server',def:'all'},{k:'profile',l:'Profile',def:'default'},{k:'address',l:'Static IP (optional)'},{k:'mac-address',l:'MAC Address (optional)'},{k:'limit-uptime',l:'Limit Uptime (e.g. 1h)'},{k:'disabled',l:'Disabled',type:'select',opts:['no','yes']},{k:'comment',l:'Comment'}
+        {k:'name',l:'Name',req:true},{k:'password',l:'Password',type:'password'},{k:'server',l:'Server',def:'all'},{k:'profile',l:'Profile',def:'default'},{k:'address',l:'Static IP (optional)'},{k:'mac-address',l:'MAC Address (optional)'},{k:'limit-uptime',l:'Limit Uptime (e.g. 1h)'},{k:'disabled',l:'Disabled',type:'select',opts:['no','yes']},{k:'comment',l:'Comment'}
       ]},
       { id:'user_profiles', label:'User Profiles', endpoint:'/rest/generic/ip/hotspot/user/profile', cols:[
-        {k:'name',l:'Name'},{k:'address-pool',l:'Address Pool'},{k:'shared-users',l:'Shared Users'},{k:'rate-limit',l:'Rate Limit (rx/tx)'},{k:'session-timeout',l:'Session Timeout'},{k:'idle-timeout',l:'Idle Timeout'}
+        {k:'name',l:'Name'},{k:'address-pool',l:'Address Pool'},{k:'address-list',l:'Address List'},{k:'shared-users',l:'Shared Users'},{k:'rate-limit',l:'Rate Limit (rx/tx)'},{k:'session-timeout',l:'Session Timeout'},{k:'idle-timeout',l:'Idle Timeout'},{k:'add-mac-cookie',l:'Add MAC Cookie'},{k:'mac-cookie-timeout',l:'MAC Cookie Timeout'}
       ], fields:[
-        {k:'name',l:'Name',req:true},{k:'address-pool',l:'Address Pool',def:'none'},{k:'shared-users',l:'Shared Users',def:'1'},{k:'rate-limit',l:'Rate Limit (rx/tx)',placeholder:'5M/10M'},{k:'session-timeout',l:'Session Timeout',placeholder:'1d'},{k:'idle-timeout',l:'Idle Timeout',def:'none'},{k:'keepalive-timeout',l:'Keepalive Timeout',def:'2m'},{k:'comment',l:'Comment'}
+        {k:'name',l:'Name',req:true},{k:'address-pool',l:'Address Pool',def:'none'},{k:'address-list',l:'Address List',placeholder:'staff'},{k:'shared-users',l:'Shared Users',def:'1'},{k:'rate-limit',l:'Rate Limit (rx/tx)',placeholder:'5M/10M'},{k:'session-timeout',l:'Session Timeout',placeholder:'1d'},{k:'idle-timeout',l:'Idle Timeout',def:'none'},{k:'keepalive-timeout',l:'Keepalive Timeout',def:'2m'},{k:'add-mac-cookie',l:'Add MAC Cookie',type:'select',opts:['','yes','no'],def:'yes'},{k:'mac-cookie-timeout',l:'MAC Cookie Timeout',def:'3d'},{k:'comment',l:'Comment'}
       ]},
       { id:'active', label:'Active', endpoint:'/rest/generic/ip/hotspot/active', cols:[
-        {k:'user',l:'User'},{k:'address',l:'Address'},{k:'mac-address',l:'MAC Address'},{k:'server',l:'Server'},{k:'login-by',l:'Login By'},{k:'radius',l:'RADIUS'}
+        {k:'user',l:'User'},{k:'address',l:'Address'},{k:'mac-address',l:'MAC Address'},{k:'server',l:'Server'},{k:'login-by',l:'Login By'},{k:'address-list',l:'Address List'},{k:'radius',l:'RADIUS'}
       ], fields:[
         {k:'user',l:'User',req:true},{k:'address',l:'IP Address',req:true},{k:'server',l:'Server',def:'hotspot1'}
       ]},
       { id:'hosts', label:'Hosts', endpoint:'/rest/ip/hotspot/hosts', readonly:true, cols:[
         {k:'mac-address',l:'MAC Address'},{k:'address',l:'Address'},{k:'to-address',l:'To Address'},{k:'server',l:'Server'},{k:'authorized',l:'Authorized'},{k:'bypassed',l:'Bypassed'}
+      ]},
+      { id:'cookies', label:'Cookies', endpoint:'/rest/generic/ip/hotspot/cookie', noEdit:true, cols:[
+        {k:'user',l:'User'},{k:'mac-address',l:'MAC Address'},{k:'mac-cookie',l:'MAC Cookie'},{k:'expires-in',l:'Expires In (s)'}
       ]},
       { id:'bindings', label:'IP Bindings', endpoint:'/rest/generic/ip/hotspot/ip-binding', cols:[
         {k:'mac-address',l:'MAC Address'},{k:'address',l:'Address'},{k:'to-address',l:'To Address'},{k:'server',l:'Server'},{k:'type',l:'Type'},{k:'disabled',l:'Disabled'},{k:'comment',l:'Comment'}
@@ -2163,12 +2166,25 @@ function openIfaceModal(row){
       <label>Status</label><input value="${row.disabled==='yes'?'Disabled':(row.running==='yes'?'Running':'Link Down')}" disabled>
       <label>Enabled</label><select id="mf-dis"><option value="no" ${row.disabled!=='yes'?'selected':''}>Yes</option><option value="yes" ${row.disabled==='yes'?'selected':''}>No (Disabled)</option></select>
       <label>Comment</label><input id="mf-cmt" value="${esc(row.comment||'')}">
-    </div>`;
+    </div>
+    <div class="form-actions"><button class="btn" id="sfp-monitor-btn">SFP / Monitor</button></div>
+    <pre id="mf-sfp-out" style="margin:8px 0 0;font-family:var(--mono);font-size:12px;white-space:pre-wrap;color:var(--text-strong)"></pre>`;
   document.getElementById('modal-ftr').innerHTML = `
     <button class="btn" onclick="closeModal()">Cancel</button>
     <button class="btn primary" id="save-iface-btn">OK</button>`;
   document.getElementById('save-iface-btn').addEventListener('click', () => saveIfaceModal(row.name));
+  document.getElementById('sfp-monitor-btn').addEventListener('click', () => runSfpMonitor(row.name));
   document.getElementById('modal-bg').classList.add('open');
+}
+
+async function runSfpMonitor(name){
+  const outEl = document.getElementById('mf-sfp-out');
+  outEl.textContent = 'Reading monitor...';
+  const quoted = String(name).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  try{
+    const r = await api('POST', '/rest/exec', { command: `/interface ethernet monitor "${quoted}"` });
+    outEl.textContent = r.text || JSON.stringify(r.rows, null, 2) || '(no output)';
+  }catch(e){ outEl.textContent = 'Error: ' + e.message; }
 }
 
 async function saveIfaceModal(name){

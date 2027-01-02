@@ -5655,6 +5655,110 @@ mod tests {
     }
 
     #[test]
+    fn webfig_hotspot_cookie_sfp_dialogs() {
+        // HotSpot user profile fields from #179 must be reachable from WebFig,
+        // not only CLI/REST: address-list, add-mac-cookie, mac-cookie-timeout.
+        for needle in [
+            "{k:'address-list',l:'Address List'}",
+            "{k:'add-mac-cookie',l:'Add MAC Cookie'",
+            "{k:'mac-cookie-timeout',l:'MAC Cookie Timeout'",
+            "mac-cookie",
+            // Cookie tab (remove = revoke) without ever showing the token.
+            "endpoint:'/rest/generic/ip/hotspot/cookie'",
+            "{k:'mac-cookie',l:'MAC Cookie'}",
+            // SFP/DDM monitor from the interface dialog.
+            "runSfpMonitor",
+            "/interface ethernet monitor",
+        ] {
+            assert!(WEBFIG_HTML.contains(needle), "WebFig missing {needle}");
+        }
+        assert!(
+            !WEBFIG_HTML.contains("{k:'token'"),
+            "cookie token must never be a WebFig column/field"
+        );
+
+        // The endpoints behind the dialog are real: a user profile carrying
+        // the #179 fields round-trips, and cookie rows come back token-free.
+        let engine = Arc::new(Mutex::new(Engine::new(MockBackend::new())));
+        let auth = Arc::new(Mutex::new(AuthStore::with_admin_password("pw123")));
+        let mut hdrs = BTreeMap::new();
+        hdrs.insert("authorization".into(), basic_hdr("admin", "pw123"));
+        hdrs.insert("x-openros-request".into(), "1".into());
+        let put = HttpRequest {
+            method: "PUT".into(),
+            path: "/rest/generic/ip/hotspot/user/profile".into(),
+            headers: hdrs.clone(),
+            body: br#"{"name":"staff","address-list":"staff-list","add-mac-cookie":"yes","mac-cookie-timeout":"3d"}"#
+                .to_vec(),
+        };
+        assert_eq!(handle_http_request(&put, &engine, &auth).status, 201);
+        let get = HttpRequest {
+            method: "GET".into(),
+            path: "/rest/generic/ip/hotspot/user/profile".into(),
+            headers: hdrs.clone(),
+            body: Vec::new(),
+        };
+        let resp = handle_http_request(&get, &engine, &auth);
+        assert_eq!(resp.status, 200);
+        let body = String::from_utf8_lossy(&resp.body);
+        assert!(body.contains("staff-list"), "{body}");
+        assert!(body.contains("mac-cookie-timeout"), "{body}");
+
+        {
+            let mut g = engine.lock().unwrap();
+            let mut row = BTreeMap::new();
+            row.insert("user".into(), "budi".into());
+            row.insert("mac-address".into(), "AA:BB:CC:DD:EE:FF".into());
+            row.insert("mac-cookie".into(), "yes".into());
+            row.insert("token".into(), "cookietokensecret".into());
+            g.add_generic_entry("ip/hotspot/cookie", row).unwrap();
+        }
+        // Desk uses the non-generic menu endpoints for the same dialogs;
+        // those adds must accept the fields too, not only /rest/generic.
+        for (path, body) in [
+            (
+                "/rest/ip/hotspot/user/profile",
+                br#"{"name":"guest","address-list":"guest-list","add-mac-cookie":"no","mac-cookie-timeout":"1d"}"#
+                    .as_slice(),
+            ),
+            (
+                "/rest/ip/hotspot/profile",
+                br#"{"name":"hsprof1","login-by":"cookie,http-chap,mac-cookie"}"#.as_slice(),
+            ),
+            (
+                "/rest/ip/hotspot/user",
+                br#"{"name":"budi","password":"secret1","profile":"staff"}"#.as_slice(),
+            ),
+        ] {
+            let req = HttpRequest {
+                method: "PUT".into(),
+                path: path.into(),
+                headers: hdrs.clone(),
+                body: body.to_vec(),
+            };
+            let resp = handle_http_request(&req, &engine, &auth);
+            assert_eq!(
+                resp.status,
+                201,
+                "{path}: {}",
+                String::from_utf8_lossy(&resp.body)
+            );
+        }
+
+        let get_cookie = HttpRequest {
+            method: "GET".into(),
+            path: "/rest/generic/ip/hotspot/cookie".into(),
+            headers: hdrs,
+            body: Vec::new(),
+        };
+        let resp = handle_http_request(&get_cookie, &engine, &auth);
+        assert_eq!(resp.status, 200);
+        let body = String::from_utf8_lossy(&resp.body);
+        assert!(body.contains("budi"), "{body}");
+        assert!(!body.contains("cookietokensecret"), "token leaked: {body}");
+    }
+
+    #[test]
     fn webfig_xhr_suppresses_basic_auth_popup_header() {
         let engine = Arc::new(Mutex::new(Engine::new(MockBackend::new())));
         let auth = Arc::new(Mutex::new(AuthStore::default()));
