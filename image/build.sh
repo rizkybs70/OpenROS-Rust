@@ -30,6 +30,12 @@ die() { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
 [ "$(uname -s)" = "Linux" ] || die "image/build.sh must be run on Linux (or WSL2)."
 
+user_home="$(getent passwd "${SUDO_USER:-root}" | cut -d: -f6)"
+if [ -x "$user_home/.cargo/bin/rustup" ]; then
+    export PATH="$user_home/.cargo/bin:$PATH"
+    export RUSTUP_HOME="${RUSTUP_HOME:-$user_home/.rustup}"
+fi
+
 missing=()
 for cmd in cargo rustup curl tar make gcc flex bison bc xz cpio mksquashfs xorriso busybox openssl; do
     command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
