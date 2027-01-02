@@ -616,15 +616,7 @@ pub fn encode_discovery_reply(
 }
 
 fn read_uptime_secs() -> u32 {
-    std::fs::read_to_string("/proc/uptime")
-        .ok()
-        .and_then(|s| {
-            s.split_whitespace()
-                .next()
-                .and_then(|v| v.parse::<f64>().ok())
-        })
-        .map(|f| f as u32)
-        .unwrap_or(0)
+    openros_sys::process_uptime_secs().min(u32::MAX as u64) as u32
 }
 
 /// Decode a RoMON payload (bytes immediately following EtherType `0x88BF`).

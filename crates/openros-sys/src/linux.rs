@@ -318,7 +318,7 @@ pub mod native {
         VlanRecord, VlanUpdate, VrfRecord, expand_vlan_ids,
     };
 
-    use super::{deterministic_port_names, parse_proc_meminfo, parse_proc_uptime};
+    use super::{deterministic_port_names, parse_proc_meminfo};
 
     fn is_kernel_ether_name(name: &str) -> bool {
         if let Some(rest) = name.strip_prefix("eth") {
@@ -485,6 +485,9 @@ pub mod native {
 
     impl LinuxBackend {
         pub fn new() -> Result<Self, String> {
+            // Anchor process uptime before the runtime starts so it is shared
+            // across resources(), RoMON, and SNMP for this openrosd process.
+            let _ = crate::process_uptime_secs();
             let rt = Runtime::new().map_err(|e| format!("failed to start tokio runtime: {e}"))?;
             let handle = rt.block_on(async {
                 let (conn, handle, _) =
@@ -1156,8 +1159,7 @@ pub mod native {
         fn resources(&self) -> ResourceSnapshot {
             let meminfo = fs::read_to_string("/proc/meminfo").unwrap_or_default();
             let (free_memory_kib, total_memory_kib) = parse_proc_meminfo(&meminfo);
-            let uptime_raw = fs::read_to_string("/proc/uptime").unwrap_or_default();
-            let uptime_secs = parse_proc_uptime(&uptime_raw);
+            let uptime_secs = crate::process_uptime_secs();
             let kernel = fs::read_to_string("/proc/sys/kernel/osrelease")
                 .map(|s| format!("Linux {}", s.trim()))
                 .unwrap_or_else(|_| "Linux 7.3-lts".into());
