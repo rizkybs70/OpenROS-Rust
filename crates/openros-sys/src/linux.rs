@@ -1141,6 +1141,10 @@ pub mod native {
         }
 
         fn identity(&self) -> String {
+            let configured = self.shadow.identity();
+            if !configured.trim().is_empty() {
+                return configured;
+            }
             fs::read_to_string("/proc/sys/kernel/hostname")
                 .ok()
                 .map(|s| s.trim().to_string())
