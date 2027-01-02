@@ -1072,6 +1072,40 @@ impl<B: SystemBackend> Engine<B> {
         mask
     }
 
+    fn exec_export(&self, actor: &str, args: &[String]) -> Result<CommandOutput, String> {
+        if !self.actor_has_policy(actor, openros_auth::Policy::Read) {
+            return Err("not enough permissions".into());
+        }
+        let inc_sens = self.actor_has_policy(actor, openros_auth::Policy::Sensitive);
+        let text = self.export_all_for(inc_sens);
+        if let Some(raw_name) = args
+            .iter()
+            .filter_map(|arg| arg.strip_prefix("file="))
+            .map(str::trim)
+            .rfind(|name| !name.is_empty())
+        {
+            let base = std::path::PathBuf::from(raw_name)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| "export.rsc".into());
+            let file_name = if base.ends_with(".rsc") {
+                base
+            } else {
+                format!("{base}.rsc")
+            };
+            let _ = std::fs::create_dir_all(&self.files_dir);
+            let dest = self.files_dir.join(&file_name);
+            std::fs::write(&dest, text)
+                .map_err(|e| format!("failed to write export '{}': {e}", dest.display()))?;
+            return Ok(CommandOutput::message(format!(
+                "Exported configuration to {}\n",
+                dest.display()
+            )));
+        }
+        Ok(CommandOutput::message(text))
+    }
+
     /// Execute a single RouterOS command line.
     pub fn execute(&mut self, line: &str, actor: &str) -> Result<CommandOutput, String> {
         let trimmed_raw = line.trim();
@@ -1121,19 +1155,11 @@ impl<B: SystemBackend> Engine<B> {
                 self.context.pop();
                 return Ok(CommandOutput::empty());
             }
-            "/export" if tokens.len() == 1 => {
-                if !self.actor_has_policy(actor, openros_auth::Policy::Read) {
-                    return Err("not enough permissions".into());
-                }
-                let inc_sens = self.actor_has_policy(actor, openros_auth::Policy::Sensitive);
-                return Ok(CommandOutput::message(self.export_all_for(inc_sens)));
+            "/export" => {
+                return self.exec_export(actor, &tokens[1..]);
             }
-            "export" if tokens.len() == 1 && self.context.is_empty() => {
-                if !self.actor_has_policy(actor, openros_auth::Policy::Read) {
-                    return Err("not enough permissions".into());
-                }
-                let inc_sens = self.actor_has_policy(actor, openros_auth::Policy::Sensitive);
-                return Ok(CommandOutput::message(self.export_all_for(inc_sens)));
+            "export" if self.context.is_empty() => {
+                return self.exec_export(actor, &tokens[1..]);
             }
             "/ping" | "ping" | "/tool/ping" | "tool/ping" => {
                 return self.exec_ping(&tokens[1..], actor);
