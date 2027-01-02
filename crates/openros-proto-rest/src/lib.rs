@@ -922,7 +922,9 @@ fn authorize_rest_request<B: SystemBackend>(
         guard.lookup_credentials(&user, &pass, Policy::RestApi)
     };
     let verified_actor = match cred_lookup {
-        Ok((canonical, stored_hash)) if openros_auth::verify_password(&pass, &stored_hash) => {
+        Ok((canonical, stored_hash))
+            if openros_auth::verify_password_repeated(&pass, &stored_hash) =>
+        {
             Ok(canonical)
         }
         Ok(_) => Err(()),
@@ -1359,6 +1361,62 @@ where
     Ok(upload.commit(received, engine))
 }
 
+/// One page of the IPv4 route table for WebFig: `?offset=&limit=&q=&sort=&desc=1`.
+///
+/// Filtering and sorting happen here because a full BGP table is far too large to send to,
+/// and draw in, a browser.
+fn webfig_routes_page(mut routes: Vec<openros_sys::RouteRecord>, path: &str) -> JsonValue {
+    fn cidr_key(s: &str) -> (Option<std::net::IpAddr>, u8) {
+        let (ip, prefix) = s.split_once('/').unwrap_or((s, "32"));
+        (ip.parse().ok(), prefix.parse().unwrap_or(0))
+    }
+    let param = |k: &str| parse_query_param(path, k).unwrap_or_default();
+
+    let q = param("q").trim().to_lowercase();
+    if !q.is_empty() {
+        routes.retain(|r| {
+            r.dst_address.contains(&q)
+                || r.gateway.to_lowercase().contains(&q)
+                || r.comment.to_lowercase().contains(&q)
+                || r.distance.to_string() == q
+        });
+    }
+    match param("sort").as_str() {
+        "dst-address" => routes.sort_by_cached_key(|r| cidr_key(&r.dst_address)),
+        "gateway" => routes.sort_by_cached_key(|r| (cidr_key(&r.gateway).0, r.gateway.clone())),
+        "distance" => routes.sort_by_key(|r| r.distance),
+        "comment" => routes.sort_by(|a, b| a.comment.cmp(&b.comment)),
+        _ => {}
+    }
+    if param("desc") == "1" {
+        routes.reverse();
+    }
+
+    let total = routes.len();
+    let limit = param("limit").parse().unwrap_or(200usize).clamp(1, 1000);
+    // A page past the end (rows were removed meanwhile) becomes the last page.
+    let last_page = total.saturating_sub(1) / limit * limit;
+    let offset = param("offset").parse().unwrap_or(0usize).min(last_page);
+    let yes_no = |b: bool| if b { "yes" } else { "no" };
+    let rows: Vec<JsonValue> = routes
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .map(|r| {
+            json!({
+                ".id": r.id,
+                "dst-address": r.dst_address,
+                "gateway": r.gateway,
+                "distance": r.distance.to_string(),
+                "disabled": yes_no(r.disabled),
+                "dynamic": yes_no(r.dynamic),
+                "comment": r.comment,
+            })
+        })
+        .collect();
+    json!({"total": total, "offset": offset, "rows": rows})
+}
+
 /// Handle a single REST / WebFig HTTP request against `engine` and `auth`.
 pub fn handle_http_request<B: SystemBackend + 'static>(
     req: &HttpRequest,
@@ -1451,6 +1509,22 @@ pub fn handle_http_request<B: SystemBackend + 'static>(
                 "interfaces": iface_json,
             }),
         );
+    }
+
+    // WebFig route list, one page at a time
+    if menu_path == "webfig/routes" && req.method == "GET" {
+        let routes = {
+            let guard = engine.lock().expect("engine mutex poisoned");
+            if !guard.actor_has_policy(&actor, Policy::Read) {
+                return HttpResponse::json(
+                    403,
+                    "Forbidden",
+                    &json!({"error": 403, "message": "not enough permissions (read policy required)"}),
+                );
+            }
+            guard.backend().list_routes()
+        };
+        return HttpResponse::json(200, "OK", &webfig_routes_page(routes, &req.path));
     }
 
     // Direct WebFig file upload to /rw/files: POST /rest/files/upload?name=<filename>
@@ -4125,7 +4199,7 @@ where
                                 return false;
                             }
                             let ok = match lookup {
-                                Ok((_, hash)) => openros_auth::verify_password(&p, &hash),
+                                Ok((_, hash)) => openros_auth::verify_password_repeated(&p, &hash),
                                 Err(_) => {
                                     if !p.is_empty() {
                                         openros_auth::dummy_verify_password(&p);
@@ -6413,6 +6487,57 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn webfig_routes_are_filtered_sorted_and_paged_on_the_server() {
+        let routes: Vec<_> = (0..250u32)
+            .map(|i| openros_sys::RouteRecord {
+                id: format!("*{:X}", i + 1),
+                dst_address: format!("203.0.113.{i}/32"),
+                gateway: if i == 7 { "ether1" } else { "198.51.100.1" }.into(),
+                interface: String::new(),
+                distance: 32,
+                blackhole: false,
+                dynamic: true,
+                protocol: "bgp".into(),
+                disabled: false,
+                comment: String::new(),
+                scope: 30,
+                target_scope: 10,
+                check_gateway: String::new(),
+                active: true,
+            })
+            .collect();
+        let page =
+            |q: &str| webfig_routes_page(routes.clone(), &format!("/rest/webfig/routes?{q}"));
+
+        let p = page("offset=100&limit=100");
+        assert_eq!(
+            (p["total"].as_u64(), p["offset"].as_u64()),
+            (Some(250), Some(100))
+        );
+        assert_eq!(p["rows"].as_array().unwrap().len(), 100);
+        assert_eq!(p["rows"][0]["dst-address"], "203.0.113.100/32");
+        assert_eq!(p["rows"][0]["dynamic"], "yes");
+
+        // Addresses sort by value, not as text, and a page past the end is the last page.
+        let p = page("sort=dst-address&desc=1&limit=100");
+        assert_eq!(p["rows"][0]["dst-address"], "203.0.113.249/32");
+        let p = page("offset=9000&limit=100");
+        assert_eq!(p["offset"], 200);
+        assert_eq!(p["rows"].as_array().unwrap().len(), 50);
+
+        let p = page("q=ETHER1");
+        assert_eq!(
+            (p["total"].as_u64(), p["rows"][0][".id"].as_str()),
+            (Some(1), Some("*8"))
+        );
+        let p = page("q=nothing");
+        assert_eq!(
+            (p["total"].as_u64(), p["offset"].as_u64()),
+            (Some(0), Some(0))
+        );
     }
 
     #[test]

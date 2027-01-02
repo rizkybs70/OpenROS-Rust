@@ -409,6 +409,66 @@ pub(crate) fn plan_kernel_routes(
         .collect()
 }
 
+/// How long a kernel route table that took `cost` to read may be reused.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn route_cache_ttl(cost: std::time::Duration) -> Option<std::time::Duration> {
+    use std::time::Duration;
+    (cost >= Duration::from_millis(20)).then(|| (cost * 10).min(Duration::from_secs(5)))
+}
+
+/// Merge configured routes with the routes currently present in the kernel.
+///
+/// Configured routes come first and keep their id. Kernel routes get an id derived from their
+/// destination and gateway, never from their position: with positional ids a single BGP change
+/// renumbers every following route, so clients reload the whole table and an id read a moment
+/// ago may point to another route.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn merge_ipv4_routes(
+    mut routes: Vec<crate::RouteRecord>,
+    kernel_routes: Vec<crate::RouteRecord>,
+) -> Vec<crate::RouteRecord> {
+    use std::collections::HashSet;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    // Above every hashed WinBox id (31 bits) and below the reserved `*FFFFFFxx` ids.
+    const ID_BASE: u32 = 0x8000_0000;
+    const ID_SPAN: u32 = 0x7000_0000;
+
+    let configured: HashSet<(String, String)> = routes
+        .iter()
+        .map(|r| (r.dst_address.clone(), r.gateway.clone()))
+        .collect();
+    // The kernel legs of a configured group carry the *resolved* gateway, which differs from a
+    // configured recursive gateway; the configured rows already represent the group.
+    let configured_groups: HashSet<(String, u8)> = routes
+        .iter()
+        .filter(|r| !r.disabled)
+        .map(|r| (r.dst_address.clone(), r.distance))
+        .collect();
+    let mut used_ids: HashSet<u32> = HashSet::with_capacity(kernel_routes.len());
+    let mut seen: HashSet<(String, String)> = HashSet::with_capacity(kernel_routes.len());
+    for mut k in kernel_routes {
+        let key = (k.dst_address.clone(), k.gateway.clone());
+        if configured.contains(&key)
+            || configured_groups.contains(&(k.dst_address.clone(), k.distance))
+        {
+            continue;
+        }
+        let mut hasher = DefaultHasher::new();
+        key.hash(&mut hasher);
+        if !seen.insert(key) {
+            continue;
+        }
+        let mut slot = (hasher.finish() % u64::from(ID_SPAN)) as u32;
+        while !used_ids.insert(slot) {
+            slot = (slot + 1) % ID_SPAN;
+        }
+        k.id = format!("*{:X}", ID_BASE + slot);
+        routes.push(k);
+    }
+    routes
+}
+
 /// Merge saved IPv4 address records with the addresses currently present in the kernel.
 ///
 /// `kernel_addrs` holds `(interface, cidr, peer)` tuples. Saved records keep their order and
@@ -565,6 +625,8 @@ pub mod native {
     use std::net::{IpAddr, Ipv4Addr};
     use std::path::Path;
     use std::str::FromStr;
+    use std::sync::Mutex;
+    use std::time::Instant;
 
     use futures::TryStreamExt;
     use netlink_packet_route::address::AddressAttribute;
@@ -752,6 +814,8 @@ pub mod native {
         handle: Handle,
         /// Desired/bookkeeping state mirrored alongside kernel Netlink operations.
         shadow: MockBackend,
+        /// Last read of a large kernel route table, and until when it may be reused.
+        route_cache: Mutex<Option<(Instant, Vec<RouteRecord>)>>,
     }
 
     impl LinuxBackend {
@@ -771,7 +835,12 @@ pub mod native {
                     let _ = shadow.set_identity(trimmed.to_string());
                 }
             }
-            let backend = Self { rt, handle, shadow };
+            let backend = Self {
+                rt,
+                handle,
+                shadow,
+                route_cache: Mutex::new(None),
+            };
             Ok(backend)
         }
 
@@ -1070,13 +1139,37 @@ pub mod native {
             })
         }
 
+        /// The kernel route table, read again only when the last read is too old.
+        ///
+        /// WinBox reads the table several times to open one window and WebFig once per page,
+        /// which takes seconds with a full BGP table. Small tables are always read.
+        fn recent_kernel_ipv4_routes(&self) -> Result<Vec<RouteRecord>, String> {
+            let mut cache = self.route_cache.lock().expect("route cache poisoned");
+            if let Some((until, routes)) = cache.as_ref()
+                && Instant::now() < *until
+            {
+                return Ok(routes.clone());
+            }
+            *cache = None;
+            let started = Instant::now();
+            let routes = self.kernel_ipv4_routes()?;
+            if let Some(ttl) = super::route_cache_ttl(started.elapsed()) {
+                *cache = Some((Instant::now() + ttl, routes.clone()));
+            }
+            Ok(routes)
+        }
+
+        /// Forget the cached table: this router is about to change, or just changed, a route.
+        fn forget_kernel_routes(&self) {
+            *self.route_cache.lock().expect("route cache poisoned") = None;
+        }
+
         fn kernel_ipv4_routes(&self) -> Result<Vec<RouteRecord>, String> {
             let ifaces = self.ifindex_map();
             let handle = self.handle.clone();
             self.run_nl(async move {
                 let mut routes = handle.route().get(IpVersion::V4).execute();
                 let mut out = Vec::new();
-                let mut idx = 1u64;
                 while let Some(msg) = routes
                     .try_next()
                     .await
@@ -1142,7 +1235,7 @@ pub mod native {
                             gateway
                         };
                         out.push(RouteRecord {
-                            id: format!("*K{idx:X}"),
+                            id: String::new(), // assigned by `merge_ipv4_routes`
                             dst_address: dst.clone(),
                             gateway,
                             interface: oif_name,
@@ -1157,7 +1250,6 @@ pub mod native {
                             check_gateway: String::new(),
                             active: true,
                         });
-                        idx += 1;
                     }
                 }
                 Ok(out)
@@ -1244,6 +1336,7 @@ pub mod native {
         /// (RouterOS inactive route). DHCP/BGP/connected routes (other
         /// protocols) are never touched.
         fn render_route_group(&self, dst: &str, distance: u8) -> Result<(), String> {
+            self.forget_kernel_routes();
             let routes = self.shadow.list_routes();
             let addresses = self.shadow.list_addresses();
             let planned = super::plan_kernel_routes(&routes, &addresses)
@@ -2221,29 +2314,16 @@ pub mod native {
             self.set_address(id_or_index, None, None, None, Some(disabled), None)
         }
 
+        fn list_configured_routes(&self) -> Vec<RouteRecord> {
+            self.shadow.list_routes()
+        }
+
         fn list_routes(&self) -> Vec<RouteRecord> {
             let shadow_routes = self.shadow.list_routes();
-            let Ok(kernel_routes) = self.kernel_ipv4_routes() else {
+            let Ok(kernel_routes) = self.recent_kernel_ipv4_routes() else {
                 return shadow_routes;
             };
-            let mut out = Vec::new();
-            let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
-            for s in &shadow_routes {
-                seen.insert((s.dst_address.clone(), s.gateway.clone()));
-                out.push(s.clone());
-            }
-            for k in kernel_routes {
-                // A configured group's kernel legs carry the *resolved*
-                // gateway, which differs from the configured recursive
-                // gateway; the shadow rows already represent the group.
-                let configured_group = shadow_routes.iter().any(|r| {
-                    !r.disabled && r.dst_address == k.dst_address && r.distance == k.distance
-                });
-                if !configured_group && seen.insert((k.dst_address.clone(), k.gateway.clone())) {
-                    out.push(k);
-                }
-            }
-            out
+            super::merge_ipv4_routes(shadow_routes, kernel_routes)
         }
 
         fn add_route(
@@ -2334,6 +2414,7 @@ pub mod native {
             target_scope: Option<u8>,
             check_gateway: Option<String>,
         ) -> Result<(), String> {
+            self.forget_kernel_routes();
             let live = self.list_routes();
             let idx = MockBackend::resolve_index_or_name_pub(
                 &live,
@@ -2387,6 +2468,7 @@ pub mod native {
         }
 
         fn remove_route(&mut self, id_or_index: &str) -> Result<(), String> {
+            self.forget_kernel_routes();
             let live = self.list_routes();
             let idx = MockBackend::resolve_index_or_name_pub(
                 &live,
@@ -5098,6 +5180,42 @@ mod tests {
             target_scope: crate::default_route_target_scope(),
             check_gateway: String::new(),
             active: true,
+        }
+    }
+
+    #[test]
+    fn only_large_route_tables_are_reused_and_briefly() {
+        use std::time::Duration;
+        assert_eq!(route_cache_ttl(Duration::from_millis(3)), None);
+        assert_eq!(
+            route_cache_ttl(Duration::from_millis(100)),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(
+            route_cache_ttl(Duration::from_secs(4)),
+            Some(Duration::from_secs(5))
+        );
+    }
+
+    #[test]
+    fn kernel_route_ids_survive_changes_of_other_routes() {
+        let kernel: Vec<_> = (0..200)
+            .map(|i| route_rec("", &format!("203.0.113.{i}/32"), 32, false))
+            .collect();
+        let saved = vec![route_rec("*1", "203.0.113.5/32", 1, false)];
+        let before = merge_ipv4_routes(saved.clone(), kernel.clone());
+        // The configured route wins over its kernel copy and keeps its id.
+        assert_eq!(before.len(), 200);
+        assert_eq!(before[0].id, "*1");
+        let ids: std::collections::BTreeSet<_> = before.iter().map(|r| r.id.clone()).collect();
+        assert_eq!(ids.len(), before.len());
+
+        // Withdrawing the first kernel route leaves the id of every other route alone.
+        let after = merge_ipv4_routes(saved, kernel[1..].to_vec());
+        assert_eq!(after.len(), 199);
+        for r in &after {
+            let old = before.iter().find(|b| b.dst_address == r.dst_address);
+            assert_eq!(old.map(|b| &b.id), Some(&r.id));
         }
     }
 

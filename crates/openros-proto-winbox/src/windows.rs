@@ -4877,7 +4877,7 @@ pub(crate) fn handle_log<B: SystemBackend>(
         }
         return vec![base_reply(msg)];
     }
-    crate::list_reply_chunked(msg, objs)
+    vec![list_reply(msg, objs)]
 }
 
 pub(crate) fn handle_logging_actions<B: SystemBackend>(

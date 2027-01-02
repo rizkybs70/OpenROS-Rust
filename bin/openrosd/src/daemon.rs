@@ -2440,7 +2440,8 @@ pub fn run_unified_daemon(
                     tokio::time::sleep(Duration::from_secs(2)).await;
                     let routes = {
                         let g = eng.lock().expect("engine mutex poisoned");
-                        g.backend().list_routes()
+                        // Every 2s: never read a full BGP table for this.
+                        g.backend().list_configured_routes()
                     };
                     for route in routes.iter().filter(|r| {
                         !r.disabled && !r.dynamic && !r.check_gateway.is_empty()

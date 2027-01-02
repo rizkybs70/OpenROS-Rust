@@ -10,7 +10,7 @@ pub mod winbox_srp;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hmac::Hmac;
+use hmac::{Hmac, Mac};
 use pbkdf2::pbkdf2;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha512};
@@ -637,6 +637,52 @@ pub fn verify_password(password: &str, stored_hash: &str) -> bool {
     bool::from(computed.ct_eq(expected.as_slice()))
 }
 
+/// [`verify_password`] for clients that send the password with every request (HTTP Basic).
+///
+/// The stored hashes are slow on purpose, which made every WebFig request cost a full PBKDF2
+/// run. A successful check is remembered for a few minutes as a keyed digest, never as the
+/// password. The stored hash is part of the digest, so a changed password is not accepted from
+/// memory, and failures are never remembered, so guessing stays as slow as before. Callers still
+/// look the account up first, which rejects disabled and removed users.
+pub fn verify_password_repeated(password: &str, stored_hash: &str) -> bool {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    const KEEP: Duration = Duration::from_secs(300);
+    const MAX_ENTRIES: usize = 64;
+    type Seen = Mutex<Vec<([u8; 32], Instant)>>;
+    static SEEN: OnceLock<Option<([u8; 32], Seen)>> = OnceLock::new();
+
+    let Some((key, seen)) = SEEN.get_or_init(|| {
+        let mut key = [0u8; 32];
+        getrandom::getrandom(&mut key).ok()?;
+        Some((key, Mutex::new(Vec::new())))
+    }) else {
+        return verify_password(password, stored_hash);
+    };
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key length");
+    mac.update(&(stored_hash.len() as u64).to_be_bytes());
+    mac.update(stored_hash.as_bytes());
+    mac.update(password.as_bytes());
+    let digest: [u8; 32] = mac.finalize().into_bytes().into();
+
+    {
+        let mut seen = seen.lock().expect("password digests poisoned");
+        seen.retain(|(_, at)| at.elapsed() < KEEP);
+        if seen.iter().any(|(d, _)| bool::from(d.ct_eq(&digest))) {
+            return true;
+        }
+    }
+    if !verify_password(password, stored_hash) {
+        return false;
+    }
+    let mut seen = seen.lock().expect("password digests poisoned");
+    if seen.len() >= MAX_ENTRIES {
+        seen.remove(0);
+    }
+    seen.push((digest, Instant::now()));
+    true
+}
+
 pub fn validate_username(user: &str) -> Result<(), String> {
     let bytes = user.as_bytes();
     if bytes.is_empty()
@@ -1215,5 +1261,25 @@ mod tests {
         }
         assert!(validate_username("admin").is_ok());
         assert!(validate_username("noc-ops").is_ok());
+    }
+
+    #[test]
+    fn repeated_password_checks_are_fast_and_follow_password_changes() {
+        let old = hash_password("first-Secret1");
+        assert!(!verify_password_repeated("wrong", &old));
+        assert!(verify_password_repeated("first-Secret1", &old));
+
+        let started = std::time::Instant::now();
+        assert!(verify_password("first-Secret1", &old));
+        let full = started.elapsed();
+        let started = std::time::Instant::now();
+        assert!(verify_password_repeated("first-Secret1", &old));
+        assert!(started.elapsed() < full / 5);
+
+        // Still refused after a good login, and the old password dies with the old hash.
+        assert!(!verify_password_repeated("wrong", &old));
+        let new = hash_password("second-Secret2");
+        assert!(!verify_password_repeated("first-Secret1", &new));
+        assert!(verify_password_repeated("second-Secret2", &new));
     }
 }

@@ -444,7 +444,12 @@ pub(crate) struct SessionState {
     next_terminal: u32,
     /// Active table subscriptions: `(table_path, client_target) -> { obj_id -> encoded_hash }`.
     #[allow(clippy::type_complexity)]
-    subscriptions: BTreeMap<(Vec<u32>, Vec<u32>), BTreeMap<u32, Vec<u8>>>,
+    subscriptions: BTreeMap<(Vec<u32>, Vec<u32>), BTreeMap<u32, u64>>,
+    /// Large subscribed tables that must not be read again before this moment.
+    table_poll_after: BTreeMap<Vec<u32>, Instant>,
+    /// Rest of large list replies, waiting for WinBox to ask for the next page.
+    pending_lists: BTreeMap<u32, PendingList>,
+    next_list_token: u32,
     /// Cached log fingerprint for `[3, 4]` so 1s subscription ticks skip work when no logs changed.
     last_log_fingerprint: Option<(u32, usize, u64, u64)>,
     /// Previous interface counter sample + cached steady rate for live Tx/Rx bps & pps.
@@ -482,6 +487,9 @@ impl SessionState {
             terminals: BTreeMap::new(),
             next_terminal: 1,
             subscriptions: BTreeMap::new(),
+            table_poll_after: BTreeMap::new(),
+            pending_lists: BTreeMap::new(),
+            next_list_token: LIST_TOKEN_BASE,
             last_log_fingerprint: None,
             iface_prev_stats: BTreeMap::new(),
             iface_counter_offsets: BTreeMap::new(),
@@ -719,7 +727,7 @@ async fn handle_client<B: SystemBackend + 'static>(
                 let cmd = msg.get_u32(SYS_CMD).unwrap_or(0);
                 let to = msg.get_u32_array(SYS_TO).unwrap_or(&[]).to_vec();
                 let had_uploads = !session.uploads.is_empty();
-                let mut replies = dispatch_message(&mut session, &msg, &engine);
+                let mut replies = dispatch_paged(&mut session, &msg, &engine);
                 let upload_finished = to == [2, 2] && had_uploads && session.uploads.is_empty();
                 let is_mutation = (to != [2, 2]
                     && matches!(
@@ -742,6 +750,8 @@ async fn handle_client<B: SystemBackend + 'static>(
                     || (to == [76] && cmd == MEPTY_DATA)
                     || (to == [17] && (0x80001..=0x80005).contains(&cmd));
                 if is_mutation {
+                    // The edited table is read at once, whatever its size.
+                    session.table_poll_after.remove(&to);
                     replies.extend(collect_subscription_events(&mut session, &engine));
                     last_sub_poll = Instant::now();
                 }
@@ -865,11 +875,12 @@ pub(crate) fn find_iface_by_id(
 }
 
 /// [B-02] Split any oversized `STD_OBJECTS` list reply (> 44 KB) into sequential WinBox chunks
-/// on the same `SYS_REQID`, keeping `STD_FINISHED` and `STD_FRESH` only on the final chunk.
+/// with the same header, keeping `STD_FINISHED`, `STD_FRESH` and the cursor only on the final chunk.
 fn split_oversized_list_reply(reply: M2Message) -> Vec<M2Message> {
     let objs_key = STD_OBJECTS & 0x00FF_FFFF;
     let fin_key = STD_FINISHED & 0x00FF_FFFF;
     let fresh_key = STD_FRESH & 0x00FF_FFFF;
+    let cursor_key = STD_CURSOR & 0x00FF_FFFF;
 
     let Some(obj_pos) = reply
         .fields
@@ -891,7 +902,7 @@ fn split_oversized_list_reply(reply: M2Message) -> Vec<M2Message> {
             if let crate::m2::M2Value::MsgArray(arr) = v {
                 all_objs = arr;
             }
-        } else if k == fin_key || k == fresh_key {
+        } else if k == fin_key || k == fresh_key || k == cursor_key {
             tail_fields.push((k, v));
         } else {
             base_fields.push((k, v));
@@ -931,80 +942,119 @@ fn split_oversized_list_reply(reply: M2Message) -> Vec<M2Message> {
         .collect()
 }
 
-pub(crate) fn list_reply_chunked(msg: &M2Message, mut objs: Vec<M2Message>) -> Vec<M2Message> {
-    let wanted_ids = msg.get_target_ids();
-    if !wanted_ids.is_empty() && !wanted_ids.iter().all(|&id| id == 0 || id == u32::MAX) {
-        objs.retain(|o| o.get_u32(STD_ID).is_some_and(|id| wanted_ids.contains(&id)));
-    }
-    let total_count = objs.len() as u32;
-    let start = msg.get_u32(0x00FE_0003).unwrap_or(0) as usize;
-    let explicit_limit = msg
-        .get_u32(0x00FE_0018)
-        .filter(|&n| n > 0)
-        .map(|n| n as usize);
-    let remaining: Vec<M2Message> = objs.into_iter().skip(start).collect();
-    let (mut limited, was_truncated) = match explicit_limit {
-        Some(lim) if remaining.len() > lim => (remaining.into_iter().take(lim).collect(), true),
-        _ => (remaining, false),
-    };
-    if was_truncated && let Some(last) = limited.last_mut() {
-        for (k, v) in &mut last.fields {
-            if *k == (crate::m2::STD_NEXT & 0x00FF_FFFF) {
-                *v = crate::m2::M2Value::U32(u32::MAX);
-            }
-        }
-    }
-    let want_fresh = msg.get_u32(STD_FLAGS).unwrap_or(0) & 0x2000_0000 != 0;
+use crate::m2::STD_CURSOR;
+/// Most rows WinBox wants in one reply.
+const STD_LIMIT: u32 = 0x00FE_0018;
+/// Page tokens start here, far above the row offsets `list_reply` uses as cursors.
+const LIST_TOKEN_BASE: u32 = 0x4000_0000;
+/// Large lists one session may have half read at the same time.
+const MAX_PENDING_LISTS: usize = 4;
+/// A half-read list is dropped when its next page is not asked for within this time.
+const PENDING_LIST_TTL: Duration = Duration::from_secs(60);
 
-    if limited.is_empty() {
-        let mut rep = base_reply(msg);
-        rep.add_u32(STD_COUNT, total_count);
-        rep.add_msg_array(STD_OBJECTS, Vec::new());
-        if want_fresh {
-            rep.add_msg(STD_FRESH, M2Message::new());
-        }
-        rep.add_bool(STD_FINISHED, true);
-        return vec![rep];
-    }
+/// Pages of one list still to be sent, encoded to keep big tables small in memory.
+struct PendingList {
+    table: Vec<u32>,
+    pages: std::collections::VecDeque<Vec<u8>>,
+    last_used: Instant,
+}
 
-    let next_cursor = (start + limited.len()) as u32;
-    let mut chunks: Vec<Vec<M2Message>> = Vec::new();
-    let mut batch = Vec::new();
-    let mut body_bytes = 0usize;
-    for o in limited {
-        let sz = o.encode().len() + 6;
-        if body_bytes + sz > 44_000 && !batch.is_empty() {
-            chunks.push(std::mem::take(&mut batch));
-            body_bytes = 0;
-        }
-        body_bytes += sz;
-        batch.push(o);
+/// Dispatch a request and hand out large lists one page per request.
+///
+/// WinBox keeps only the first reply to a list request. It asks for more by repeating the
+/// request with the cursor of that reply, until a reply carries `STD_FINISHED`.
+fn dispatch_paged<B: SystemBackend + 'static>(
+    session: &mut SessionState,
+    msg: &M2Message,
+    engine: &Arc<Mutex<Engine<B>>>,
+) -> Vec<M2Message> {
+    session
+        .pending_lists
+        .retain(|_, list| list.last_used.elapsed() < PENDING_LIST_TTL);
+    if msg.get_u32(SYS_CMD) != Some(STD_LIST) {
+        return dispatch_message(session, msg, engine);
     }
-    if !batch.is_empty() {
-        chunks.push(batch);
+    if let Some(token) = msg.get_u32(STD_CURSOR).filter(|&c| c >= LIST_TOKEN_BASE) {
+        return vec![next_list_page(session, msg, token, engine)];
     }
-
-    let last_idx = chunks.len() - 1;
-    chunks
+    // The limit is per reply. A page never holds that many rows, so leave the cutting to the
+    // pages instead of reading the whole table again for every 10000 rows.
+    let mut request = msg.clone();
+    let limit_key = STD_LIMIT & 0x00FF_FFFF;
+    request.fields.retain(|(k, v)| {
+        !(*k == limit_key && matches!(v, crate::m2::M2Value::U32(n) if *n >= 10_000))
+    });
+    let table = msg.get_u32_array(SYS_TO).unwrap_or(&[]).to_vec();
+    dispatch_message(session, &request, engine)
         .into_iter()
-        .enumerate()
-        .map(|(i, chunk)| {
-            let mut rep = base_reply(msg);
-            rep.add_u32(STD_COUNT, total_count);
-            rep.add_msg_array(STD_OBJECTS, chunk);
-            if i == last_idx {
-                if was_truncated {
-                    rep.add_u32(0x00FE_0003, next_cursor);
-                } else {
-                    if want_fresh {
-                        rep.add_msg(STD_FRESH, M2Message::new());
-                    }
-                    rep.add_bool(STD_FINISHED, true);
-                }
-            }
-            rep
-        })
+        .map(|reply| first_list_page(session, &table, reply))
         .collect()
+}
+
+fn first_list_page(session: &mut SessionState, table: &[u32], reply: M2Message) -> M2Message {
+    let mut pages = split_oversized_list_reply(reply).into_iter();
+    let mut first = pages.next().unwrap_or_default();
+    let pages: std::collections::VecDeque<Vec<u8>> = pages.map(|p| p.encode()).collect();
+    if pages.is_empty() {
+        return first;
+    }
+    while session.pending_lists.len() >= MAX_PENDING_LISTS {
+        let oldest = session
+            .pending_lists
+            .iter()
+            .min_by_key(|(_, list)| list.last_used)
+            .map(|(&token, _)| token);
+        oldest.and_then(|token| session.pending_lists.remove(&token));
+    }
+    let token = session.next_list_token;
+    session.next_list_token = token.checked_add(1).unwrap_or(LIST_TOKEN_BASE);
+    first.add_u32(STD_CURSOR, token);
+    session.pending_lists.insert(
+        token,
+        PendingList {
+            table: table.to_vec(),
+            pages,
+            last_used: Instant::now(),
+        },
+    );
+    first
+}
+
+fn next_list_page<B: SystemBackend>(
+    session: &mut SessionState,
+    msg: &M2Message,
+    token: u32,
+    engine: &Arc<Mutex<Engine<B>>>,
+) -> M2Message {
+    let table = msg.get_u32_array(SYS_TO).unwrap_or(&[]);
+    let allowed = session_is_active(session, engine);
+    let page = session
+        .pending_lists
+        .get_mut(&token)
+        .filter(|list| allowed && list.table == table)
+        .and_then(|list| {
+            list.last_used = Instant::now();
+            let page = M2Message::parse(&list.pages.pop_front()?).ok()?;
+            Some((page, list.pages.is_empty()))
+        });
+    let mut rep = base_reply(msg);
+    let Some((page, last)) = page else {
+        // Expired or unknown: end the list so that WinBox does not keep waiting.
+        session.pending_lists.remove(&token);
+        rep.add_msg_array(STD_OBJECTS, Vec::new());
+        rep.add_bool(STD_FINISHED, true);
+        return rep;
+    };
+    // The header must answer this request, not the one that started the list.
+    let header: Vec<u32> = rep.fields.iter().map(|(k, _)| *k).collect();
+    rep.fields
+        .extend(page.fields.into_iter().filter(|(k, _)| !header.contains(k)));
+    if last {
+        session.pending_lists.remove(&token);
+    } else {
+        rep.add_u32(STD_CURSOR, token);
+    }
+    rep
 }
 
 pub(crate) fn list_reply(msg: &M2Message, mut objs: Vec<M2Message>) -> M2Message {
@@ -1310,15 +1360,26 @@ fn handle_capabilities(msg: &M2Message, to: &[u32]) -> M2Message {
     rep
 }
 
-fn snapshot_objects(objs: &[M2Message]) -> BTreeMap<u32, Vec<u8>> {
-    let mut map = BTreeMap::new();
-    for o in objs {
-        if let Some(id) = o.get_u32(STD_ID) {
-            let h = Sha256::digest(o.encode()).to_vec();
-            map.insert(id, h);
-        }
-    }
-    map
+/// How long to leave a subscribed table alone after reading it took `cost`.
+///
+/// Small tables are read on every poll. Reading a large one (a full BGP table takes seconds)
+/// holds the engine lock, so it is limited to about 5% of the time, and at most 30 s apart.
+fn table_poll_pause(cost: Duration) -> Option<Duration> {
+    (cost >= Duration::from_millis(50)).then(|| (cost * 20).min(Duration::from_secs(30)))
+}
+
+/// Change-detection hash of an encoded object (only compared within this process).
+fn object_hash(encoded: &[u8]) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut h = DefaultHasher::new();
+    h.write(encoded);
+    h.finish()
+}
+
+fn snapshot_objects(objs: &[M2Message]) -> BTreeMap<u32, u64> {
+    objs.iter()
+        .filter_map(|o| Some((o.get_u32(STD_ID)?, object_hash(&o.encode()))))
+        .collect()
 }
 
 fn build_item_event_for_path<B: SystemBackend>(
@@ -1344,10 +1405,10 @@ fn build_item_event_for_path<B: SystemBackend>(
 fn item_snapshot_for_path<B: SystemBackend>(
     path: &[u32],
     engine: &Arc<Mutex<Engine<B>>>,
-) -> Option<BTreeMap<u32, Vec<u8>>> {
+) -> Option<BTreeMap<u32, u64>> {
     let ev = build_item_event_for_path(path, &[0, 0], engine)?;
     let mut m = BTreeMap::new();
-    m.insert(0, ev.encode());
+    m.insert(0, object_hash(&ev.encode()));
     Some(m)
 }
 
@@ -1416,6 +1477,13 @@ fn subscription_events<B: SystemBackend + 'static>(
     let mut path_data: BTreeMap<Vec<u32>, Vec<M2Message>> = BTreeMap::new();
     let mut item_paths: std::collections::BTreeSet<Vec<u32>> = std::collections::BTreeSet::new();
     for path in unique_paths {
+        if session
+            .table_poll_after
+            .get(&path)
+            .is_some_and(|t| Instant::now() < *t)
+        {
+            continue;
+        }
         if path == [3, 4] {
             let fp = engine
                 .lock()
@@ -1428,8 +1496,18 @@ fn subscription_events<B: SystemBackend + 'static>(
         }
         if item_snapshot_for_path(&path, engine).is_some() {
             item_paths.insert(path);
-        } else if let Some(objs) = list_objects_for_path(session, &path, engine) {
-            path_data.insert(path, objs);
+        } else {
+            let started = Instant::now();
+            let objs = list_objects_for_path(session, &path, engine);
+            match table_poll_pause(started.elapsed()) {
+                Some(pause) => session
+                    .table_poll_after
+                    .insert(path.clone(), Instant::now() + pause),
+                None => session.table_poll_after.remove(&path),
+            };
+            if let Some(objs) = objs {
+                path_data.insert(path, objs);
+            }
         }
     }
 
@@ -6292,6 +6370,114 @@ mod tests {
         let mut one = M2Message::new();
         one.add_u32(0x05, 80);
         assert_eq!(terminal_size_from_msg(&one), None);
+    }
+
+    #[test]
+    fn large_tables_are_polled_less_often_but_edits_show_at_once() {
+        assert_eq!(table_poll_pause(Duration::from_millis(5)), None);
+        assert_eq!(
+            table_poll_pause(Duration::from_millis(400)),
+            Some(Duration::from_secs(8))
+        );
+        assert_eq!(
+            table_poll_pause(Duration::from_secs(9)),
+            Some(Duration::from_secs(30))
+        );
+
+        let engine = Arc::new(Mutex::new(Engine::new(openros_sys::MockBackend::new())));
+        let mut session = SessionState::new("admin".into());
+        let path = vec![44, 21];
+        session
+            .subscriptions
+            .insert((path.clone(), vec![0, 72]), BTreeMap::new());
+        session
+            .table_poll_after
+            .insert(path.clone(), Instant::now() + Duration::from_secs(30));
+        engine
+            .lock()
+            .unwrap()
+            .execute(
+                "/ip route add dst-address=203.0.113.0/24 gateway=198.51.100.1",
+                "admin",
+            )
+            .unwrap();
+        assert!(collect_subscription_events(&mut session, &engine).is_empty());
+        session.table_poll_after.remove(&path);
+        assert_eq!(collect_subscription_events(&mut session, &engine).len(), 1);
+        assert!(collect_subscription_events(&mut session, &engine).is_empty());
+    }
+
+    #[test]
+    fn large_lists_are_sent_one_page_per_request() {
+        let mut session = SessionState::new("admin".into());
+        let engine = Arc::new(Mutex::new(Engine::new(openros_sys::MockBackend::new())));
+        let request = |reqid: u32, cursor: Option<u32>| {
+            let mut m = M2Message::new();
+            m.add_u32_array(SYS_TO, vec![44, 21]);
+            m.add_u32_array(SYS_FROM, vec![0, 72]);
+            m.add_u32(SYS_CMD, STD_LIST);
+            m.add_u32(SYS_REQID, reqid);
+            match cursor {
+                Some(c) => m.add_u32(STD_CURSOR, c),
+                None => m.add_u32(STD_LIMIT, 10_000),
+            };
+            m
+        };
+        for i in 0..1200u32 {
+            engine
+                .lock()
+                .unwrap()
+                .execute(
+                    &format!(
+                        "/ip route add dst-address=198.18.{}.{}/32 blackhole=yes",
+                        i / 256,
+                        i % 256
+                    ),
+                    "admin",
+                )
+                .unwrap();
+        }
+        let expected = engine.lock().unwrap().backend().list_routes().len();
+
+        let mut ids = std::collections::BTreeSet::new();
+        let (mut cursor, mut pages) = (None, 0);
+        loop {
+            pages += 1;
+            let reqid = 100 + pages;
+            let replies = dispatch_paged(&mut session, &request(reqid, cursor), &engine);
+            assert_eq!(replies.len(), 1, "WinBox keeps only one reply per request");
+            let rep = &replies[0];
+            assert_eq!(rep.get_u32(SYS_REQID), Some(reqid));
+            assert!(rep.encode().len() < 60_000);
+            for o in rep.get_msg_array(STD_OBJECTS).unwrap() {
+                assert!(ids.insert(o.get_u32(STD_ID).unwrap()));
+            }
+            cursor = rep.get_u32(STD_CURSOR);
+            assert_eq!(rep.get_bool(STD_FINISHED) == Some(true), cursor.is_none());
+            if cursor.is_none() {
+                break;
+            }
+        }
+        assert!(pages > 2);
+        assert_eq!(ids.len(), expected);
+        assert!(session.pending_lists.is_empty());
+
+        // Lists that are opened and never read on do not pile up.
+        for i in 0..10 {
+            dispatch_paged(&mut session, &request(i, None), &engine);
+        }
+        assert_eq!(session.pending_lists.len(), MAX_PENDING_LISTS);
+
+        // A cursor only works for the table it came from, and an unknown one ends the list.
+        let token = *session.pending_lists.keys().next().unwrap();
+        let mut other = request(1, Some(token));
+        other.fields.retain(|(k, _)| *k != (SYS_TO & 0x00FF_FFFF));
+        other.add_u32_array(SYS_TO, vec![20, 1]);
+        for m in [other, request(2, Some(LIST_TOKEN_BASE + 999))] {
+            let rep = dispatch_paged(&mut session, &m, &engine).remove(0);
+            assert!(rep.get_msg_array(STD_OBJECTS).unwrap().is_empty());
+            assert_eq!(rep.get_bool(STD_FINISHED), Some(true));
+        }
     }
 
     #[test]

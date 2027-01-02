@@ -1326,6 +1326,10 @@ pub trait SystemBackend: Send {
     fn set_address_disabled(&mut self, id_or_index: &str, disabled: bool) -> Result<(), String>;
 
     fn list_routes(&self) -> Vec<RouteRecord>;
+    /// Only the routes saved in the configuration, without reading the kernel route table.
+    fn list_configured_routes(&self) -> Vec<RouteRecord> {
+        self.list_routes()
+    }
     fn add_route(
         &mut self,
         dst: String,
@@ -1820,6 +1824,9 @@ impl SystemBackend for Box<dyn SystemBackend> {
     }
     fn list_routes(&self) -> Vec<RouteRecord> {
         (**self).list_routes()
+    }
+    fn list_configured_routes(&self) -> Vec<RouteRecord> {
+        (**self).list_configured_routes()
     }
     fn add_route(
         &mut self,
