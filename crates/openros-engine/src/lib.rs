@@ -6418,8 +6418,7 @@ impl<B: SystemBackend> Engine<B> {
                                 key: &str,
                                 label: &str,
                                 value: String| {
-                        // Suppressed identity fields (e.g. a QSFP/CMIS
-                        // module this decoder does not read) arrive empty;
+                        // Suppressed identity fields arrive empty;
                         // never print a blank `sfp-*` line for them.
                         if value.is_empty() {
                             return;
@@ -6443,6 +6442,24 @@ impl<B: SystemBackend> Engine<B> {
                                 "         sfp-type",
                                 d.sfp_type.clone(),
                             );
+                            if let Some(revision) = &d.cmis_revision {
+                                push(
+                                    &mut row,
+                                    &mut lines,
+                                    "sfp-cmis-revision",
+                                    "sfp-cmis-revision",
+                                    revision.clone(),
+                                );
+                            }
+                            if let Some(state) = &d.cmis_module_state {
+                                push(
+                                    &mut row,
+                                    &mut lines,
+                                    "sfp-cmis-module-state",
+                                    "sfp-cmis-module-state",
+                                    state.clone(),
+                                );
+                            }
                             push(
                                 &mut row,
                                 &mut lines,
@@ -6610,10 +6627,44 @@ impl<B: SystemBackend> Engine<B> {
                                         if tf { "yes" } else { "no" }.into(),
                                     );
                                 }
+                                // Multi-lane modules (QSFP/CMIS) report
+                                // per lane; RouterOS documents only the
+                                // scalar names above and not how it
+                                // aggregates lanes, so lanes get their
+                                // own numbered fields instead of an
+                                // invented aggregate.
+                                for (index, lane) in d.lanes.iter().enumerate() {
+                                    let n = index + 1;
+                                    if let Some(b) = lane.tx_bias_ma {
+                                        let key = format!("sfp-tx-bias-current{n}");
+                                        push(&mut row, &mut lines, &key, &key, format!("{b:.1}mA"));
+                                    }
+                                    if let Some(p) = lane.tx_power_dbm {
+                                        let key = format!("sfp-tx-power{n}");
+                                        push(
+                                            &mut row,
+                                            &mut lines,
+                                            &key,
+                                            &key,
+                                            format!("{p:.1}dBm"),
+                                        );
+                                    }
+                                    if let Some(p) = lane.rx_power_dbm {
+                                        let key = format!("sfp-rx-power{n}");
+                                        push(
+                                            &mut row,
+                                            &mut lines,
+                                            &key,
+                                            &key,
+                                            format!("{p:.1}dBm"),
+                                        );
+                                    }
+                                }
                             }
-                            // `None` = no SFF-8472 checksum on this
-                            // module's memory map (QSFP/CMIS); omit the
-                            // line instead of claiming good or bad.
+                            // `None` = no identity checksum could be
+                            // checked (upper page not read / unknown
+                            // map); omit the line instead of claiming
+                            // good or bad.
                             if let Some(ok) = d.eeprom_checksum_ok {
                                 push(
                                     &mut row,
@@ -18299,7 +18350,7 @@ mod tests {
         assert_eq!(ppp_number(&row, "keepalive-timeout", 30), 20);
     }
     use openros_sys::MockBackend;
-    use openros_sys::ethtool_sfp::SfpDiagnostics;
+    use openros_sys::ethtool_sfp::{SfpDiagnostics, SfpLaneDiagnostics};
 
     #[test]
     fn bgp_session_commands_resolve_and_fail_cleanly_without_bird() {
@@ -18730,6 +18781,7 @@ mod tests {
                 tx_fault: Some(false),
                 eeprom_checksum_ok: Some(true),
                 raw_a0h: vec![0u8; 96],
+                ..Default::default()
             },
         );
 
@@ -18831,6 +18883,98 @@ mod tests {
                 out.text
             );
         }
+    }
+
+    #[test]
+    fn ethernet_monitor_qsfp_module_shows_per_lane_diagnostics() {
+        // A decoded QSFP28 module: identity + module monitors in the
+        // scalar fields, lane readings in numbered fields, and no
+        // invented scalar aggregate for bias/Tx/Rx power.
+        let mut engine = Engine::new(MockBackend::new());
+        engine.backend_mut().set_sfp_diagnostics(
+            "ether1",
+            SfpDiagnostics {
+                module_present: true,
+                sfp_type: "QSFP28/QSFP56".into(),
+                connector_type: "LC".into(),
+                vendor_name: "Huawei".into(),
+                ddm_supported: true,
+                temperature_c: Some(35.5),
+                supply_voltage_v: Some(3.3),
+                lanes: vec![
+                    SfpLaneDiagnostics {
+                        tx_bias_ma: Some(14.0),
+                        tx_power_dbm: Some(-4.0),
+                        rx_power_dbm: Some(-10.0),
+                    },
+                    SfpLaneDiagnostics {
+                        tx_bias_ma: Some(14.1),
+                        tx_power_dbm: None,
+                        rx_power_dbm: Some(-7.0),
+                    },
+                ],
+                eeprom_checksum_ok: Some(true),
+                raw_a0h: vec![0x11; 128],
+                ..Default::default()
+            },
+        );
+        let out = engine
+            .execute("/interface ethernet monitor ether1", "admin")
+            .unwrap();
+        let row = &out.rows[0];
+        for (key, expected) in [
+            ("sfp-type", "QSFP28/QSFP56"),
+            ("sfp-temperature", "36C"),
+            ("sfp-supply-voltage", "3.30V"),
+            ("sfp-tx-bias-current1", "14.0mA"),
+            ("sfp-tx-power1", "-4.0dBm"),
+            ("sfp-rx-power1", "-10.0dBm"),
+            ("sfp-tx-bias-current2", "14.1mA"),
+            ("sfp-rx-power2", "-7.0dBm"),
+            ("eeprom-checksum", "good"),
+        ] {
+            assert_eq!(row.get(key).map(String::as_str), Some(expected), "{key}");
+            assert!(out.text.contains(&format!("{key}: {expected}")), "{key}");
+        }
+        for absent in [
+            "sfp-tx-bias-current",
+            "sfp-tx-power",
+            "sfp-rx-power",
+            "sfp-tx-power2",
+        ] {
+            assert!(
+                !row.contains_key(absent),
+                "{absent} must be absent: {row:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ethernet_monitor_cmis_module_shows_revision_and_state() {
+        let mut engine = Engine::new(MockBackend::new());
+        engine.backend_mut().set_sfp_diagnostics(
+            "ether1",
+            SfpDiagnostics {
+                module_present: true,
+                sfp_type: "QSFPDD".into(),
+                cmis_revision: Some("5.3".into()),
+                cmis_module_state: Some("ready".into()),
+                raw_a0h: vec![0x18; 128],
+                ..Default::default()
+            },
+        );
+        let out = engine
+            .execute("/interface ethernet monitor ether1", "admin")
+            .unwrap();
+        let row = &out.rows[0];
+        assert_eq!(
+            row.get("sfp-cmis-revision").map(String::as_str),
+            Some("5.3")
+        );
+        assert_eq!(
+            row.get("sfp-cmis-module-state").map(String::as_str),
+            Some("ready")
+        );
     }
 
     #[test]

@@ -1660,10 +1660,10 @@ pub mod native {
         ) -> Result<Option<crate::ethtool_sfp::SfpDiagnostics>, String> {
             let resolved = self.resolve_interface_name(ifname)?;
             let pages = self.run_nl(crate::ethtool_sfp::live::read_sfp_pages(&resolved))?;
-            let Some((a0h, a2h)) = pages else {
+            let Some(pages) = pages else {
                 return Ok(None);
             };
-            Ok(crate::ethtool_sfp::decode_sff8472(&a0h, a2h.as_deref()))
+            Ok(crate::ethtool_sfp::decode_module(&pages))
         }
 
         fn list_bridges(&self) -> Vec<BridgeRecord> {
