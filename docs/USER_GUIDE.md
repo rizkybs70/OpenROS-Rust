@@ -85,6 +85,22 @@ dan `EFI/BOOT/BOOTX64.EFI` di partisi boot FAT32. Untuk import ke EC2:
    log serial tersebut ke issue agar tahap GRUB/initramfs/kernel dapat
    dibedakan.
 
+### Armbian (`arm64`) Native `.deb` (SBC & STB)
+
+Untuk board SBC/STB berbasis **Armbian `arm64`** (Orange Pi, NanoPi R2S/R4S/R5S,
+Raspberry Pi 4/5, maupun STB Amlogic/Rockchip), tersedia paket universal
+`openros-rust_<versi>_arm64.deb` (binary static musl `aarch64` + unit `systemd`)
+yang berjalan langsung di atas Armbian tanpa mengganggu OpenSSH bawaan host:
+
+```bash
+wget https://github.com/dionipe/OpenROS-Rust/releases/download/v0.9.1-rc.2/openros-rust_0.9.1~rc2_arm64.deb
+sudo apt update && sudo apt install -y ./openros-rust_0.9.1~rc2_arm64.deb
+sudo systemctl status openrosd
+sudo openros
+```
+
+Setelah aktif, kelola router melalui **WinBox 4** (`:8291`), **WebFig** (`https://<IP-Armbian>`), atau CLI `sudo openros`. Script build tersedia di `image/build-armbian-deb.sh`.
+
 ---
 
 ## 3. Konfigurasi Jaringan Dasar
@@ -297,20 +313,28 @@ Aktifkan **CAPsMAN → Manager → Enabled = yes** di WinBox 4 atau WebFig untuk
 
 ## 9. Upgrade Sistem & Paket Ekstra Modular (`.orospkg`)
 
-### Upgrade Online, Offline (SCP/SFTP) & Rollback
+### Upgrade Online, Channel `testing`, Offline (`apply-changes`) & Rollback
 ```text
-# Upgrade online via GitHub Releases
+# Upgrade online via GitHub Releases (channel default: stable)
 /system package update check-for-updates
 /system package update install
 
-# Upgrade offline: upload .orospkg via SCP/SFTP ke /files/ (atau WinBox/WebFig Files)
-# scp openros-rust-0.9.0-x86_64.orospkg admin@<IP-ROUTER>:/files/
-/system package upgrade
-/system reboot
+# Uji rilis Release Candidate (channel testing, mis. v0.9.1-rc.2)
+/system package update set channel=testing
+/system package update check-for-updates
+/system package update install
+
+# Upgrade offline (v0.9.0+): upload .orospkg ke Files (/rw/files/) lalu klik Apply Changes / jalankan:
+# scp openros-rust-0.9.1-x86_64.orospkg admin@<IP-ROUTER>:/files/
+/system package apply-changes
 
 # Rollback ke versi sebelumnya
 /system package downgrade
 ```
+
+> **Catatan Upgrade `<= v0.9.0` → `v0.9.1` (Linux `7.3.11` LTS):**
+> - Pada router `v0.9.0`, file `.orospkg` yang diunggah ke `Files` harus diterapkan dengan **`/system package apply-changes`** (tombol **Apply Changes** di WinBox/WebFig), bukan reboot biasa.
+> - Setelah boot pertama selesai (versi `0.9.1`), jalankan **1× `/system reboot` tambahan** agar kernel **Linux 7.3.11 LTS** aktif. Mulai dari `v0.9.1` ke atas, pergantian kernel otomatis melakukan *one-time reboot* sendiri dari initramfs.
 
 Unduhan paket selalu memakai rilis yang ditanyakan ulang saat itu (GitHub Releases, atau `OPENROS_UPDATE_URL` yang disetel operator di server). URL yang tersimpan di konfigurasi tidak dipakai, sertifikat TLS selalu diperiksa saat mengunduh (`check-certificate=no` hanya berlaku untuk `check-for-updates`), dan paket utama maupun ekstra wajib cocok dengan `SHA256SUMS` rilis yang diambil lewat HTTPS.
 

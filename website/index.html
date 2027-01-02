@@ -740,7 +740,7 @@
           <div class="release-card">
             <div>
               <h3>Paket Upgrade Core (.orospkg)</h3>
-              <p>Arsip upgrade atomik untuk router yang sudah terinstal (memperbarui kernel, initramfs, dan rootfs). Upload ke menu <strong>Files</strong> lalu reboot, atau jalankan update online via CLI/WinBox.</p>
+              <p>Arsip upgrade atomik bertanda tangan Ed25519 untuk router yang sudah terinstal (memperbarui kernel, initramfs, dan rootfs). Upload ke menu <strong>Files</strong> lalu klik <strong>Apply Changes</strong> (<code>/system package apply-changes</code>), atau jalankan update online via CLI/WinBox.</p>
             </div>
             <div>
               <div class="release-meta" id="pkg-name">openros-rust-0.9.0-x86_64.orospkg</div>
@@ -764,8 +764,19 @@
               <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/download/v0.9.0/ups-0.9.0-x86_64.orospkg">ups</a>
               <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/download/v0.9.0/gps-0.9.0-x86_64.orospkg">gps</a>
               <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/download/v0.9.0/ipv6-ra-0.9.0-x86_64.orospkg">ipv6-ra</a>
-              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/download/v0.8.5/extra-tools-0.8.5-x86_64.orospkg">extra-tools</a>
-              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/download/v0.8.5/all-extra-packages-0.8.5-x86_64.tar.gz">all-extra-packages.tar.gz</a>
+              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/download/v0.9.0/extra-tools-0.9.0-x86_64.orospkg">extra-tools</a>
+              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/download/v0.9.0/all-extra-packages-0.9.0-x86_64.tar.gz">all-extra-packages.tar.gz</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="release-card" style="margin-top:18px;border-color:rgba(251,191,36,0.45)">
+          <div>
+            <h3>Channel <code>testing</code> (v0.9.1-rc.2) &amp; Armbian (<code>arm64</code>) Native <code>.deb</code></h3>
+            <p>Uji lapangan untuk <strong>Linux 7.3.11 LTS</strong>, AWS EC2 Nitro ENA, CGNAT P0+P1a (routed public-pool &amp; graceful draining), ECMP multipath, HotSpot <code>address-list</code>/<code>mac-cookie</code>, serta paket universal <strong>Armbian <code>arm64</code> <code>.deb</code></strong> (5.8 MB, static musl + <code>systemd</code>). Router produksi di channel <code>stable</code> tetap aman di <code>v0.9.0</code> (lihat <a href="https://github.com/dionipe/OpenROS-Rust/blob/main/RELEASE_POLICY.md" target="_blank" rel="noopener">RELEASE_POLICY.md</a>).</p>
+            <div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap">
+              <a class="btn btn-primary" href="https://github.com/dionipe/OpenROS-Rust/releases/tag/v0.9.1-rc.2" target="_blank" rel="noopener">Rilis Testing v0.9.1-rc.2</a>
+              <a class="btn btn-secondary" href="https://github.com/dionipe/OpenROS-Rust/releases/download/v0.9.1-rc.2/openros-rust_0.9.1~rc2_arm64.deb">Unduh Armbian arm64 .deb</a>
             </div>
           </div>
         </div>

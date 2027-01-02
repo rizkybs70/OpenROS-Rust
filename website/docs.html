@@ -490,7 +490,7 @@
           </svg>
           <span class="brand-wordmark">OpenROS<span>-Rust</span></span>
         </a>
-        <span class="doc-badge">Docs v0.9.0</span>
+        <span class="doc-badge">Docs v0.9.0 / v0.9.1-rc.2</span>
       </div>
       <nav class="nav-links" aria-label="Navigasi utama">
         <a href="index.html">Beranda</a>
@@ -1635,14 +1635,23 @@ mpls ldp
           Atau melalui WinBox 4: <strong>System → Packages → Check For Updates → Download&amp;Install</strong>.
         </p>
 
-        <h3>Upgrade Offline (SCP/SFTP) &amp; Downgrade</h3>
+        <h3>Upgrade Offline (<code>apply-changes</code>), Channel <code>testing</code> &amp; Armbian <code>.deb</code></h3>
         <ul>
-          <li><strong>Offline</strong>: Upload file <code>openros-rust-&lt;versi&gt;-x86_64.orospkg</code> ke menu <strong>Files</strong> (lewat WinBox 4, WebFig, atau <code>scp</code>/<code>sftp</code>), lalu jalankan <code>/system package upgrade</code> dan <code>/system reboot</code>.</li>
+          <li><strong>Channel <code>testing</code> (v0.9.1-rc.2)</strong>: Jalankan <code>/system package update set channel=testing</code> lalu <code>check-for-updates</code> &amp; <code>install</code> (aturan jalur rilis ada di <a href="https://github.com/dionipe/OpenROS-Rust/blob/main/RELEASE_POLICY.md" target="_blank" rel="noopener"><code>RELEASE_POLICY.md</code></a>).</li>
+          <li><strong>Offline (v0.9.0+)</strong>: Upload file <code>openros-rust-&lt;versi&gt;-x86_64.orospkg</code> ke menu <strong>Files</strong> (lewat WinBox 4, WebFig, atau <code>scp</code>/<code>sftp</code>), lalu klik <strong>Apply Changes</strong> atau jalankan <code>/system package apply-changes</code>. Untuk upgrade dari <code>&lt;= v0.9.0</code> ke kernel <strong>Linux 7.3.11 LTS</strong>, lakukan <strong>1× <code>/system reboot</code> tambahan</strong> setelah boot pertama.</li>
           <li><strong>Rollback / Downgrade</strong>: Jalankan <code>/system package downgrade</code> (atau tombol <strong>Downgrade</strong> di WinBox) untuk kembali ke versi sebelumnya.</li>
+          <li><strong>Armbian (<code>arm64</code>) Native <code>.deb</code></strong>: Pasang langsung di board SBC/STB Armbian (Orange Pi, NanoPi, Raspberry Pi, STB Amlogic/Rockchip) tanpa menyentuh OpenSSH host.</li>
         </ul>
         <div class="code-wrap">
-          <div class="code-hdr"><span>SCP dari Host</span><button class="copy-btn" onclick="copyBlock(this)">Salin</button></div>
-          <pre><code>scp openros-rust-0.9.0-x86_64.orospkg admin@&lt;IP-ROUTER&gt;:/files/</code></pre>
+          <div class="code-hdr"><span>Armbian arm64 (.deb) &amp; SCP Offline</span><button class="copy-btn" onclick="copyBlock(this)">Salin</button></div>
+          <pre><code># Instalasi native di Armbian arm64 (testing v0.9.1-rc.2):
+wget https://github.com/dionipe/OpenROS-Rust/releases/download/v0.9.1-rc.2/openros-rust_0.9.1~rc2_arm64.deb
+sudo apt update &amp;&amp; sudo apt install -y ./openros-rust_0.9.1~rc2_arm64.deb
+sudo openros
+
+# Atau upload offline .orospkg ke appliance x86_64 lalu terapkan:
+scp openros-rust-0.9.1-x86_64.orospkg admin@&lt;IP-ROUTER&gt;:/files/
+# lalu di router: /system package apply-changes</code></pre>
         </div>
       </section>
 
@@ -1758,7 +1767,7 @@ mpls ldp
         </p>
         <h3>Security Baseline, Ed25519 Signing, QoS Burst &amp; WinBox Updates (v0.8.6–v0.9.0+)</h3>
         <ul>
-          <li><strong>Pasca-v0.9.0 (<code>main</code> / Persiapan v0.9.1 — PR #100–#155)</strong>: Jawaban multi-record DNS statis A/AAAA dengan TTL default <code>86400s</code> (PR #153), aksi &amp; matcher IPv6 mangle mark (PR #154), alokasi otomatis routing table ID unik per VRF mulai <code>100</code> (PR #155), enkripsi manajemen &amp; kunci HTTPS unik per router (PR #150), batas koneksi per-sumber &amp; timeout pra-login (PR #115), streaming upload REST ke disk (PR #117), default WAN drop IPv6 &amp; VLAN/PPPoE (PR #130, #145), isolasi hostname firewall tak ter-resolve (PR #136), hak <code>policy</code> wajib untuk paket (PR #140), unprivileged downloader untuk mail/security lookup (PR #141), serta hardening cloud-init, SSH key dir, DHCP interface nonaktif, PPP tanpa sandi, dan validasi UPS/RADIUS/queue/OSPF (PR #100, #103, #114, #123, #132, #143).</li>
+          <li><strong>Testing Channel v0.9.1-rc.2 (<code>release/0.9</code> + <code>main</code> — PR #100–#186)</strong>: Kernel <strong>Linux 7.3.11 LTS</strong> + SHA-256 + auto-reboot/rollback (#158), driver built-in <strong>AWS EC2 Nitro ENA</strong> (#169, #173) &amp; <strong>VirtualBox PCnet32</strong> (#167), paket universal <strong>Armbian <code>arm64</code> <code>.deb</code></strong> (<code>image/build-armbian-deb.sh</code>), <strong>CGNAT P0 + P1a</strong> (routed public-pool, graceful draining, overflow drop &amp; CLI), ECMP multipath + recursive + <code>check-gateway</code> (#159), ASN fetch &amp; Torch ASN enrichment (#162, #186), inventory IP pool (#185), HotSpot dynamic <code>address-list</code> + <code>Mikrotik-Address-List</code> + <code>mac-cookie</code> (#179), file secret/shadow atomik <code>0600</code> (#172, #180), REST table allowlist (#171), SSTP lockout (#160, #176), RBAC empty-policy fix (#181), perbaikan <code>curl (23)</code> download pada <code>0700 /rw/upgrade</code>, Docker multi-arch ARM64 (#156, #157), serta kebijakan channel resmi <code>RELEASE_POLICY.md</code>.</li>
           <li><strong>v0.9.0 Security Baseline &amp; Major Update (80/80 Audit Remediation + PR #38–#152)</strong>: Verifikasi tanda tangan <strong>Ed25519</strong> wajib pada semua paket <code>.orospkg</code> core &amp; ekstra (<code>openros-pkgsig</code> + <code>openros-verify</code>), <em>plaintext LAN gate</em> pasca first-boot, penolakan sandi kosong lintas jaringan, UID SSH stabil, redaksi <code>Policy::Sensitive</code> penuh (termasuk <code>GHSA-2v52-v4c2-932j</code>, L2TP IPsec, container env, dan backup), firewall <em>fail-closed</em> dengan <code>nft -c</code> &amp; recovery per-aturan, chain IPv6 <code>mangle</code>/<code>raw</code> lengkap, hardening DNS/DHCP/SNTP/RoMON/MNDP/CAPsMAN/container (user namespace)/PPP/IPsec/OpenVPN/FRR/HAProxy, Safe Mode per-sesi, Queue <code>burst-limit</code>/<code>burst-threshold</code>/<code>burst-time</code> &amp; live <code>print stats</code>, counter/rate Firewall Connections di WinBox, sinkronisasi uptime/clock sesi BGP, routing filter <em>modify-only</em> fallthrough, serta builtin script <code>:find</code> &amp; presedensi <code>* / %</code>.</li>
           <li><strong>SSH &amp; WinBox Auth Sync (v0.8.6)</strong>: Perbaikan regresi <code>pbkdf2_sha256</code> double-hash di <code>sync_ssh_passwd</code> via <code>ssh-hash</code> (<code>$6$</code> ter-redact), diagnostik gagal login WinBox, dan pembersihan spam log <code>[24, 1]</code> / <code>[65]</code>.</li>
           <li><strong>Event-Script Hardening &amp; Log Masking (v0.8.7, v0.8.9)</strong>: <code>traffic-monitor</code> &amp; <code>netwatch</code> berjalan ketat sebagai <code>owner</code> asli; manajemen <code>/user</code> diblokir dari script event (termasuk <code>full</code>); password dalam string <code>on-event="..."</code> disamarkan di <code>/log</code>; user yang sedang login dilarang menurunkan <code>group</code> sendiri; host key Dropbear persisten (PR #27, oleh @idpanyoet).</li>
