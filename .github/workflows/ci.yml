@@ -30,7 +30,7 @@ jobs:
       - name: Check version consistency
         run: bash tests/check_version_consistency.sh
       - name: Validate shell scripts
-        run: bash -n image/build.sh tools/create-data-disk.sh tests/qemu_smoke.sh tests/check_aws_ec2_compat.sh tests/check_version_consistency.sh
+        run: bash -n image/build.sh image/build-armbian-deb.sh tools/create-data-disk.sh tests/qemu_smoke.sh tests/check_aws_ec2_compat.sh tests/check_version_consistency.sh
 
   cross-build-musl:
     runs-on: ubuntu-latest
