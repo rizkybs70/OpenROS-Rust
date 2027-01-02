@@ -412,13 +412,9 @@ struct TargetExporterState {
 }
 
 fn read_uptime_ms() -> u32 {
-    if let Ok(raw) = fs::read_to_string("/proc/uptime")
-        && let Some(first) = raw.split_whitespace().next()
-        && let Ok(secs) = first.parse::<f64>()
-    {
-        return (secs * 1000.0) as u32;
-    }
-    0
+    openros_sys::process_uptime_secs()
+        .saturating_mul(1000)
+        .min(u32::MAX as u64) as u32
 }
 
 fn send_flows_to_targets(
