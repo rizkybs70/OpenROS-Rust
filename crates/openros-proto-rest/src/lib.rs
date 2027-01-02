@@ -6453,6 +6453,25 @@ mod tests {
     }
 
     #[test]
+    fn webfig_interface_table_shows_drop_and_error_counters() {
+        // The overview payload already carries rx/tx drops and errors
+        // (see the /proc/net/dev parser test above); the live interface
+        // table must surface them instead of dropping them on the floor.
+        for needle in [
+            "rx_drops",
+            "tx_drops",
+            "rx_errors",
+            "tx_errors",
+            "'Rx Drop'",
+            "'Tx Drop'",
+            "'Rx Error'",
+            "'Tx Error'",
+        ] {
+            assert!(WEBFIG_HTML.contains(needle), "webfig.html missing {needle}");
+        }
+    }
+
+    #[test]
     fn container_env_values_are_not_listed_without_sensitive() {
         let engine = Arc::new(Mutex::new(Engine::new(MockBackend::new())));
         let auth = Arc::new(Mutex::new(AuthStore::with_admin_password("pw123")));

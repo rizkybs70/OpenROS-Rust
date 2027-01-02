@@ -1972,7 +1972,13 @@ function renderLiveIfacesTable(){
       tx_bps: fmtBps(r.tx_bps || 0),
       rx_bps: fmtBps(r.rx_bps || 0),
       tx_pps: r.tx_pps || 0,
-      rx_pps: r.rx_pps || 0
+      rx_pps: r.rx_pps || 0,
+      // Cumulative drop/error counters from the overview payload; a
+      // server that does not send them shows '-' instead of a fake zero.
+      tx_drop: i.tx_drops ?? '-',
+      rx_drop: i.rx_drops ?? '-',
+      tx_error: i.tx_errors ?? '-',
+      rx_error: i.rx_errors ?? '-'
     };
   });
   const cols = [
@@ -1984,6 +1990,10 @@ function renderLiveIfacesTable(){
     {k:'rx_bps',l:'Rx'},
     {k:'tx_pps',l:'Tx Packet (p/s)'},
     {k:'rx_pps',l:'Rx Packet (p/s)'},
+    {k:'tx_drop',l:'Tx Drop'},
+    {k:'rx_drop',l:'Rx Drop'},
+    {k:'tx_error',l:'Tx Error'},
+    {k:'rx_error',l:'Rx Error'},
     {k:'mac',l:'MAC Address'}
   ];
   renderGenericTable(cols, true);
