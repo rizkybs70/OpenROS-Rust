@@ -908,11 +908,16 @@ const VIEWS = {
 
   'ip/pool': {
     title:'IP Pool', icon:'ip',
-    tabs:[{ id:'pools', label:'Pools', endpoint:'/rest/ip/pool', cols:[
-      {k:'name',l:'Name'},{k:'ranges',l:'Addresses'},{k:'next-pool',l:'Next Pool'}
-    ], fields:[
-      {k:'name',l:'Name',req:true,def:'pool1'},{k:'ranges',l:'Addresses',req:true,placeholder:'192.168.88.10-192.168.88.250'},{k:'next-pool',l:'Next Pool'}
-    ]}]
+    tabs:[
+      { id:'pools', label:'Pools', endpoint:'/rest/ip/pool', cols:[
+        {k:'name',l:'Name'},{k:'ranges',l:'Addresses'},{k:'next-pool',l:'Next Pool'},{k:'total',l:'Total'},{k:'used',l:'Used'},{k:'available',l:'Available'},{k:'comment',l:'Comment'}
+      ], fields:[
+        {k:'name',l:'Name',req:true,def:'pool1'},{k:'ranges',l:'Addresses',req:true,placeholder:'192.168.88.10-192.168.88.250'},{k:'next-pool',l:'Next Pool'},{k:'comment',l:'Comment'}
+      ]},
+      { id:'used', label:'Used', endpoint:'/rest/ip/pool/used', readonly:true, cols:[
+        {k:'pool',l:'Pool'},{k:'address',l:'Address'},{k:'owner',l:'Owner'},{k:'info',l:'Info'}
+      ]}
+    ]
   },
 
   'ip/routes': {

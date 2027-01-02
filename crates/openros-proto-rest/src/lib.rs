@@ -5068,6 +5068,64 @@ mod tests {
     }
 
     #[test]
+    fn webfig_ip_pool_shows_used_and_available() {
+        // `/ip pool print` rows already carry total/used/available and
+        // `/ip pool used print` lists pool/address/owner/info, so WebFig
+        // must surface both instead of hiding them behind the terminal.
+        for needle in [
+            "{k:'total',l:'Total'}",
+            "{k:'used',l:'Used'}",
+            "{k:'available',l:'Available'}",
+            "endpoint:'/rest/ip/pool/used'",
+            "{k:'owner',l:'Owner'}",
+        ] {
+            assert!(
+                WEBFIG_HTML.contains(needle),
+                "WebFig IP Pool missing {needle}"
+            );
+        }
+
+        let engine = Arc::new(Mutex::new(Engine::new(MockBackend::new())));
+        let auth = Arc::new(Mutex::new(AuthStore::with_admin_password("pw123")));
+        let mut hdrs = BTreeMap::new();
+        hdrs.insert("authorization".into(), basic_hdr("admin", "pw123"));
+        hdrs.insert("x-openros-request".into(), "1".into());
+        let req = |method: &str, path: &str, body: Vec<u8>| HttpRequest {
+            method: method.into(),
+            path: path.into(),
+            headers: hdrs.clone(),
+            body,
+        };
+        let add = handle_http_request(
+            &req(
+                "PUT",
+                "/rest/ip/pool",
+                br#"{"name":"pool1","ranges":"192.168.88.10-192.168.88.12","comment":"lan"}"#
+                    .to_vec(),
+            ),
+            &engine,
+            &auth,
+        );
+        assert_eq!(add.status, 201);
+        let pools = handle_http_request(&req("GET", "/rest/ip/pool", Vec::new()), &engine, &auth);
+        assert_eq!(pools.status, 200);
+        let body = String::from_utf8_lossy(&pools.body);
+        assert!(
+            body.contains("\"total\": \"3\"")
+                && body.contains("\"used\": \"0\"")
+                && body.contains("\"available\": \"3\"")
+                && body.contains("lan"),
+            "pool rows: {body}"
+        );
+        let used = handle_http_request(
+            &req("GET", "/rest/ip/pool/used", Vec::new()),
+            &engine,
+            &auth,
+        );
+        assert_eq!(used.status, 200);
+    }
+
+    #[test]
     fn rest_proxy_lb_structured_crud_and_raw_config() {
         let mut eng = Engine::new(MockBackend::new());
         let tmp_dir =
