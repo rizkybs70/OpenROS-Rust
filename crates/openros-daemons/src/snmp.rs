@@ -526,15 +526,8 @@ pub fn refresh_linux_fast_metrics(state: &mut SnmpState, cpu_tracker: &mut CpuSa
         return;
     }
 
-    // 1. Live uptime in TimeTicks (1/100th of a second, wrapping u32 per RFC 2578)
-    if let Ok(raw) = std::fs::read_to_string("/proc/uptime")
-        && let Some(secs) = raw
-            .split_whitespace()
-            .next()
-            .and_then(|v| v.parse::<f64>().ok())
-    {
-        state.uptime_ticks = ((secs * 100.0) as u64 & 0xFFFF_FFFF) as u32;
-    }
+    // 1. Process uptime in TimeTicks (1/100th of a second, wrapping u32 per RFC 2578)
+    state.uptime_ticks = ((openros_sys::process_uptime_secs() * 100) & 0xFFFF_FFFF) as u32;
 
     // 2. Live memory from /proc/meminfo
     if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {

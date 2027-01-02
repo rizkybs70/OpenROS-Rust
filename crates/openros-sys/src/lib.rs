@@ -16,6 +16,18 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+/// Seconds since this process started.
+///
+/// Used for device uptime instead of `/proc/uptime` so a container restart
+/// resets uptime even though the host kernel keeps running.
+pub fn process_uptime_secs() -> u64 {
+    static PROCESS_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    PROCESS_START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InterfaceRecord {
     pub name: String,

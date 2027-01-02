@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+openros-sys = { path = "../openros-sys" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 socket2 = "0.6"
