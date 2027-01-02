@@ -1704,6 +1704,9 @@ fn dispatch_message<B: SystemBackend + 'static>(
         }
         ([65], STD_SUBSCRIBE | STD_UNSUBSCRIBE) => vec![base_reply(msg)],
         ([65], STD_LIST) => vec![list_reply(msg, Vec::new())],
+        // WinBox 4 Socksify dynamic enum probe (used by firewall action selector)
+        ([164, 0], STD_LIST) => vec![list_reply(msg, Vec::new())],
+        ([164, 0], _) => vec![base_reply(msg)],
         // System Resources ([24, 2]): ITEM_GET = overview, LIST = CPU per-core table
         ([24, 2], STD_ITEM_GET) => vec![handle_resources(msg, engine)],
         ([24, 2], STD_LIST) => vec![windows::handle_resources_cpu(msg, engine)],
