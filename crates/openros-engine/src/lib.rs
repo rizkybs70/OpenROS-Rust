@@ -2273,7 +2273,28 @@ impl<B: SystemBackend> Engine<B> {
             }
             "export" => {
                 let inc_sens = self.actor_has_policy(actor, openros_auth::Policy::Sensitive);
-                Ok(CommandOutput::message(self.export_all_for(inc_sens)))
+                let text = self.export_all_for(inc_sens);
+                if let Some(raw_name) = kv.get("file").filter(|s| !s.trim().is_empty()) {
+                    let base = std::path::PathBuf::from(raw_name.trim())
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| "export.rsc".into());
+                    let file_name = if base.ends_with(".rsc") {
+                        base
+                    } else {
+                        format!("{base}.rsc")
+                    };
+                    let _ = std::fs::create_dir_all(&self.files_dir);
+                    let dest = self.files_dir.join(&file_name);
+                    std::fs::write(&dest, text)
+                        .map_err(|e| format!("failed to write export '{}': {e}", dest.display()))?;
+                    return Ok(CommandOutput::message(format!(
+                        "Exported configuration to {}\n",
+                        dest.display()
+                    )));
+                }
+                Ok(CommandOutput::message(text))
             }
             _ => Err(format!(
                 "verb '{verb}' on '/{path}' is recognized in RouterOS 7.24.8 schema but not executable here"
@@ -4623,7 +4644,10 @@ impl<B: SystemBackend> Engine<B> {
                     .get("subject")
                     .map(String::as_str)
                     .unwrap_or("OpenROS-Rust");
-                let body = kv.get("body").map(String::as_str).unwrap_or("");
+                let body = kv
+                    .get("body")
+                    .map(|s| s.replace("\\n", "\n"))
+                    .unwrap_or_default();
                 let saved = self
                     .backend
                     .list_generic("tool/e-mail")
@@ -4710,7 +4734,7 @@ impl<B: SystemBackend> Engine<B> {
                     )));
                 }
                 let mail_payload =
-                    build_email_message(from, to.as_str(), subject, body, &attachments);
+                    build_email_message(from, to.as_str(), subject, &body, &attachments);
                 let tmp = format!("/run/openros-mail-{}.eml", std::process::id());
                 let _ = std::fs::write(&tmp, mail_payload);
                 let scheme = if tls_mode == "yes" { "smtps" } else { "smtp" };
@@ -8937,7 +8961,28 @@ impl<B: SystemBackend> Engine<B> {
 
             (_, "export") => {
                 let inc_sens = self.actor_has_policy(actor, openros_auth::Policy::Sensitive);
-                Ok(CommandOutput::message(self.export_all_for(inc_sens)))
+                let text = self.export_all_for(inc_sens);
+                if let Some(raw_name) = kv.get("file").filter(|s| !s.trim().is_empty()) {
+                    let base = std::path::PathBuf::from(raw_name.trim())
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| "export.rsc".into());
+                    let file_name = if base.ends_with(".rsc") {
+                        base
+                    } else {
+                        format!("{base}.rsc")
+                    };
+                    let _ = std::fs::create_dir_all(&self.files_dir);
+                    let dest = self.files_dir.join(&file_name);
+                    std::fs::write(&dest, text)
+                        .map_err(|e| format!("failed to write export '{}': {e}", dest.display()))?;
+                    return Ok(CommandOutput::message(format!(
+                        "Exported configuration to {}\n",
+                        dest.display()
+                    )));
+                }
+                Ok(CommandOutput::message(text))
             }
 
             ("user", "print") => {

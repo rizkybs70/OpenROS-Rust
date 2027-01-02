@@ -681,6 +681,7 @@ dependencies = [
 name = "openros-daemons"
 version = "0.8.15"
 dependencies = [
+ "openros-sys",
  "regex",
  "serde",
  "serde_json",
@@ -699,6 +700,7 @@ dependencies = [
 name = "openros-engine"
 version = "0.8.15"
 dependencies = [
+ "base64",
  "openros-auth",
  "openros-backup",
  "openros-daemons",
