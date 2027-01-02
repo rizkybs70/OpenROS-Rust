@@ -3067,6 +3067,9 @@ pub mod native {
         ) -> Result<(), String> {
             self.shadow.set_address_list_disabled(id_or_index, disabled)
         }
+        fn replace_address_lists(&mut self, entries: Vec<AddressListRecord>) -> Result<(), String> {
+            self.shadow.replace_address_lists(entries)
+        }
 
         fn list_pools(&self) -> Vec<IpPoolRecord> {
             self.shadow.list_pools()

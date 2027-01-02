@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 pub mod accel_ppp;
 pub mod asn_fetch;
+pub mod asn_list;
 pub mod asn_prefix;
 pub mod cloud_init;
 pub mod conn_limit;

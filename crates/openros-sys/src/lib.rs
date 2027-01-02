@@ -736,6 +736,11 @@ pub struct FirewallRuleRecord {
     pub comment: String,
 }
 
+/// Largest address-list entry set accepted by an atomic replace.
+/// Bounds the in-memory set a bulk refresh can install on small
+/// routers; single-entry `add_address_list` is unchanged.
+pub const MAX_ADDRESS_LIST_ENTRIES: usize = 300_000;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddressListRecord {
     pub id: String,
@@ -1488,6 +1493,13 @@ pub trait SystemBackend: Send {
         id_or_index: &str,
         disabled: bool,
     ) -> Result<(), String>;
+    /// Atomically replace the whole address-list entry set: every
+    /// entry is validated first and the swap happens in one step, so
+    /// an `Err` leaves the previous entries untouched. Entries with
+    /// an empty `id` are assigned fresh ids; non-empty ids must be
+    /// unique. Bulk refreshes use this instead of an add/remove
+    /// sequence that could stop halfway.
+    fn replace_address_lists(&mut self, entries: Vec<AddressListRecord>) -> Result<(), String>;
 
     fn list_pools(&self) -> Vec<IpPoolRecord>;
     fn add_pool(
@@ -2049,6 +2061,9 @@ impl SystemBackend for Box<dyn SystemBackend> {
         disabled: bool,
     ) -> Result<(), String> {
         (**self).set_address_list_disabled(id_or_index, disabled)
+    }
+    fn replace_address_lists(&mut self, entries: Vec<AddressListRecord>) -> Result<(), String> {
+        (**self).replace_address_lists(entries)
     }
     fn list_pools(&self) -> Vec<IpPoolRecord> {
         (**self).list_pools()
@@ -4379,6 +4394,47 @@ impl SystemBackend for MockBackend {
         Ok(())
     }
 
+    fn replace_address_lists(&mut self, mut entries: Vec<AddressListRecord>) -> Result<(), String> {
+        // Validate everything before touching live state: any error
+        // below leaves the previous entry set exactly as it was.
+        if entries.len() > MAX_ADDRESS_LIST_ENTRIES {
+            return Err(format!(
+                "{} address-list entries exceeds the {MAX_ADDRESS_LIST_ENTRIES} entry limit",
+                entries.len()
+            ));
+        }
+        let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        for entry in &entries {
+            if entry.list.trim().is_empty() {
+                return Err("address-list name cannot be empty".into());
+            }
+            if entry.address.trim().is_empty() {
+                return Err("address-list entry address cannot be empty".into());
+            }
+            if !entry.id.is_empty() && !seen.insert(entry.id.as_str()) {
+                return Err(format!("duplicate address-list id '{}'", entry.id));
+            }
+        }
+        // Assign ids to new entries, skipping ids already present in
+        // the replacement set. `alloc_id` always advances, and at
+        // most `entries.len()` ids are taken, so this terminates.
+        let mut taken: std::collections::BTreeSet<String> =
+            seen.into_iter().map(str::to_string).collect();
+        for entry in &mut entries {
+            if entry.id.is_empty() {
+                loop {
+                    let id = self.alloc_id();
+                    if taken.insert(id.clone()) {
+                        entry.id = id;
+                        break;
+                    }
+                }
+            }
+        }
+        self.address_lists = entries;
+        Ok(())
+    }
+
     fn list_pools(&self) -> Vec<IpPoolRecord> {
         self.pools.clone()
     }
@@ -5458,6 +5514,51 @@ mod tests {
         assert!(backend.list_routes()[0].disabled);
         backend.remove_route(&r_id).unwrap();
         assert!(backend.list_routes().is_empty());
+    }
+
+    #[test]
+    fn replace_address_lists_is_atomic_and_assigns_ids() {
+        let mut backend = MockBackend::new();
+        let keep_id = backend
+            .add_address_list("mgmt".into(), "192.0.2.0/24".into(), "manual".into())
+            .unwrap();
+        let before = backend.list_address_lists();
+
+        // Duplicate ids and empty fields are rejected with the old
+        // set untouched.
+        let dup = vec![
+            AddressListRecord {
+                id: keep_id.clone(),
+                list: "mgmt".into(),
+                address: "192.0.2.0/24".into(),
+                disabled: false,
+                comment: String::new(),
+            },
+            AddressListRecord {
+                id: keep_id.clone(),
+                list: "mgmt".into(),
+                address: "198.51.100.0/24".into(),
+                disabled: false,
+                comment: String::new(),
+            },
+        ];
+        assert!(backend.replace_address_lists(dup).is_err());
+        assert_eq!(backend.list_address_lists(), before);
+
+        // Empty ids get fresh unique ids in the same swap.
+        let mut next = before.clone();
+        next.push(AddressListRecord {
+            id: String::new(),
+            list: "AS13335".into(),
+            address: "1.1.1.0/24".into(),
+            disabled: false,
+            comment: "asn-fetch AS13335 ripestat 2027-01-02T00:00:00Z".into(),
+        });
+        backend.replace_address_lists(next).unwrap();
+        let after = backend.list_address_lists();
+        assert_eq!(after.len(), 2);
+        assert_eq!(after[0].id, keep_id);
+        assert!(!after[1].id.is_empty() && after[1].id != keep_id);
     }
 
     #[test]
