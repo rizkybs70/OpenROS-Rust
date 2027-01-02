@@ -16,6 +16,8 @@ pub mod packages;
 pub mod proxy_lb;
 pub mod user_manager;
 
+use base64::Engine as _;
+
 use openros_model::{MENUS, MenuSpec, Value, resolve_prefix};
 use openros_store::{ChangeHistory, ConfigStore};
 use openros_sys::{
@@ -85,6 +87,45 @@ fn now_epoch_u32() -> u32 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs().min(u32::MAX as u64) as u32)
         .unwrap_or(1_700_000_000)
+}
+
+fn mail_header_value(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+        .collect()
+}
+
+fn build_email_message(
+    from: &str,
+    to: &str,
+    subject: &str,
+    body: &str,
+    attachments: &[(String, Vec<u8>)],
+) -> String {
+    let from = mail_header_value(from);
+    let to = mail_header_value(to);
+    let subject = mail_header_value(subject);
+    if attachments.is_empty() {
+        return format!("From: {from}\r\nTo: {to}\r\nSubject: {subject}\r\n\r\n{body}\r\n");
+    }
+    let boundary = "=_OpenROS_Mail_Boundary";
+    let mut out = format!(
+        "From: {from}\r\nTo: {to}\r\nSubject: {subject}\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"{boundary}\"\r\n\r\n--{boundary}\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n{body}\r\n"
+    );
+    for (name, bytes) in attachments {
+        let safe_name = mail_header_value(name).replace('"', "'");
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        out.push_str(&format!(
+            "--{boundary}\r\nContent-Type: application/octet-stream; name=\"{safe_name}\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"{safe_name}\"\r\n\r\n"
+        ));
+        for chunk in encoded.as_bytes().chunks(76) {
+            out.push_str(std::str::from_utf8(chunk).unwrap_or(""));
+            out.push_str("\r\n");
+        }
+    }
+    out.push_str(&format!("--{boundary}--\r\n"));
+    out
 }
 
 /// Parse BusyBox syslog prefix (`MMM DD HH:MM:SS ...`) into a UTC epoch anchored near `ref_epoch`.
@@ -4640,15 +4681,36 @@ impl<B: SystemBackend> Engine<B> {
                     .or_else(|| saved.get("cert-verify"))
                     .map(String::as_str)
                     == Some("yes");
+                let mut attachments: Vec<(String, Vec<u8>)> = Vec::new();
+                if let Some(file_list) = kv.get("file").or_else(|| kv.get("files")) {
+                    for raw in file_list.split(',') {
+                        let name = raw.trim();
+                        if name.is_empty() {
+                            continue;
+                        }
+                        let path = self.resolve_file_path(name);
+                        if !path.is_file() {
+                            return Err(format!("attachment file '{name}' not found"));
+                        }
+                        let file_name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| name.to_string());
+                        let bytes = std::fs::read(&path)
+                            .map_err(|e| format!("failed to read attachment '{name}': {e}"))?;
+                        attachments.push((file_name, bytes));
+                    }
+                }
                 if self.backend.backend_name() == "mock" {
                     return Ok(CommandOutput::message(format!(
-                        "Simulated e-mail to {to} via {server}:{port} (tls={tls_mode})\n"
+                        "Simulated e-mail to {to} via {server}:{port} (tls={tls_mode}, attachments={})\n",
+                        attachments.len()
                     )));
                 }
                 let mail_payload =
-                    format!("From: {from}\r\nTo: {to}\r\nSubject: {subject}\r\n\r\n{body}\r\n");
-                let tmp = "/run/openros-mail.eml";
-                let _ = std::fs::write(tmp, mail_payload);
+                    build_email_message(from, to.as_str(), subject, body, &attachments);
+                let tmp = format!("/run/openros-mail-{}.eml", std::process::id());
+                let _ = std::fs::write(&tmp, mail_payload);
                 let scheme = if tls_mode == "yes" { "smtps" } else { "smtp" };
                 let mut args = vec![
                     "-sS".to_string(),
@@ -4659,10 +4721,15 @@ impl<B: SystemBackend> Engine<B> {
                     "--url".into(),
                     format!("{scheme}://{server}:{port}"),
                     "--mail-from".into(),
-                    from.into(),
-                    "--mail-rcpt".into(),
-                    to.into(),
+                    from.to_string(),
                 ];
+                for rcpt in to.split(',') {
+                    let rcpt = rcpt.trim();
+                    if !rcpt.is_empty() {
+                        args.push("--mail-rcpt".into());
+                        args.push(rcpt.to_string());
+                    }
+                }
                 if tls_mode == "start-tls" {
                     // [R-03] Require STARTTLS before any AUTH credentials are sent
                     args.push("--ssl-reqd".into());
@@ -4675,12 +4742,12 @@ impl<B: SystemBackend> Engine<B> {
                     args.push(format!("{user}:{password}"));
                 }
                 args.push("--upload-file".into());
-                args.push(tmp.into());
+                args.push(tmp.clone());
                 let out = std::process::Command::new("curl")
                     .args(&args)
                     .output()
                     .map_err(|e| format!("failed to send email: {e}"))?;
-                let _ = std::fs::remove_file(tmp);
+                let _ = std::fs::remove_file(&tmp);
                 if !out.status.success() {
                     return Err(format!(
                         "SMTP send failed: {}",
@@ -19225,5 +19292,25 @@ mod tests {
         ok_fields.insert("name".into(), "normaluser2".into());
         ok_fields.insert("password".into(), "NormalPass123".into());
         assert!(engine.add_generic_entry("ppp/secret", ok_fields).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod email_message_tests {
+    use super::*;
+
+    #[test]
+    fn email_attachment_is_base64_encoded_and_headers_sanitized() {
+        let msg = build_email_message(
+            "from@example.test",
+            "to@example.test",
+            "backup\r\nBcc: evil@example.test",
+            "body",
+            &[("backup.backup".into(), b"hello".to_vec())],
+        );
+        assert!(msg.contains("MIME-Version: 1.0\r\n"));
+        assert!(msg.contains("Content-Disposition: attachment; filename=\"backup.backup\""));
+        assert!(msg.contains("\r\naGVsbG8=\r\n"));
+        assert!(!msg.contains("\r\nBcc:"));
     }
 }
