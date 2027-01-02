@@ -3351,6 +3351,8 @@ impl<B: SystemBackend> Engine<B> {
                     .or_else(|| positional.first())
                     .ok_or("missing parameter 'name'")?;
                 self.backend.set_identity(name.clone())?;
+                self.bump_revision();
+                self.persist_if_enabled()?;
                 Ok(CommandOutput::empty())
             }
             ("system/identity", "export") => Ok(CommandOutput::message(format!(
