@@ -38,6 +38,7 @@ VERIFY_BIN="$ROOT/target/$TARGET/release/openros-verify"
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
+chmod 0755 "$STAGE"
 
 mkdir -p \
     "$STAGE/DEBIAN" \
