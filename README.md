@@ -644,9 +644,11 @@ See [image/build.sh](image/build.sh), [image/build-all-extra-pkgs.sh](image/buil
 
 ## License & Attribution
 
-OpenROS-Rust is distributed under the **MIT License** — see [LICENSE](LICENSE).
+OpenROS-Rust source code and pure-Rust binaries (`openrosd`, `openros-verify`) are distributed under the **MIT License** — see [LICENSE](LICENSE).
 
-Portions of this repository (including `tools/create-data-disk.sh` and the compacted schema files in `crates/openros-model/src/data/`) are adapted from [PawanOsman/OpenROS](https://github.com/PawanOsman/OpenROS) (`Copyright (c) 2026 OpenROS contributors`, MIT License), and several Rust modules reference its Python implementations for behavioral and wire-format compatibility. Full copyright notices and third-party attributions are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and bundled inside every release image at `/usr/share/doc/openros/`.
+Portions of this repository (including `tools/create-data-disk.sh` and the compacted schema files in `crates/openros-model/src/data/`) are adapted from [PawanOsman/OpenROS](https://github.com/PawanOsman/OpenROS) (`Copyright (c) 2026 OpenROS contributors`, MIT License), and several Rust modules reference its Python implementations for behavioral and wire-format compatibility. Binary appliance images (`ISO`, `.qcow2`, `.orospkg`) bundle independent third-party packages (including GPLv2/GPLv3 Linux/networking components and redistributable `linux-firmware` blobs) governed by their respective licenses. Full copyright notices, third-party attributions, and our **GPL Corresponding Source Offer** are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and bundled inside every release image at `/usr/share/doc/openros/`.
+
+> **Trademark Notice:** `MikroTik`, `RouterOS`, `WinBox`, and `WebFig` are registered trademarks of **MikroTikls SIA**. OpenROS-Rust is an independent open-source project and is not affiliated with, endorsed by, or sponsored by MikroTikls SIA.
 
 ## Roadmap
 
