@@ -13058,10 +13058,25 @@ fn format_disk_size(bytes: u64) -> String {
     }
 }
 
+fn running_in_container() -> bool {
+    std::path::Path::new("/.dockerenv").exists()
+        || std::path::Path::new("/run/.containerenv").exists()
+        || std::env::var_os("container").is_some()
+}
+
 fn trigger_linux_power(reboot: bool) {
     std::thread::spawn(move || {
         // Brief pause so CLI / SSH / WinBox / REST reply flushes to the user first
         std::thread::sleep(std::time::Duration::from_millis(300));
+        if running_in_container() {
+            // Container lacks /bin/{reboot,poweroff} and CAP_SYS_BOOT; exiting lets
+            // the docker restart policy bounce the router process cleanly.
+            if reboot {
+                let _ = std::process::Command::new("sync").status();
+                std::process::exit(0);
+            }
+            return;
+        }
         let _ = std::process::Command::new("sync").status();
         let _ = std::process::Command::new("mount")
             .args(["-o", "remount,ro", "/rw"])
